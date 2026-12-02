@@ -217,6 +217,11 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 				}
 			}
 		}
+		const component::FootprintBounds start_bounds = bounds_at_xy(
+			current_pos.ne.to_double(), current_pos.se.to_double());
+		const auto start_blockers = occupancy
+			? occupancy->query(entity->get_id(), start_bounds)
+			: std::vector<entity_id_t>{};
 		pathfinding::NavigationService::Path path_result;
 		bool ran_dynamic_search = false;
 		bool rejected_by_dynamic = false;
@@ -231,6 +236,15 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 				const auto b = coord::tile{to.x, to.y}.to_phys3_center();
 				const component::FootprintBounds begin{a.ne.to_double() - mover_rx, a.se.to_double() - mover_ry, a.ne.to_double() + mover_rx, a.se.to_double() + mover_ry};
 				const component::FootprintBounds end{b.ne.to_double() - mover_rx, b.se.to_double() - mover_ry, b.ne.to_double() + mover_rx, b.se.to_double() + mover_ry};
+				// If the unit already overlaps a neighbor at its starting pose, allow
+				// stepping out to any clear adjacent cell instead of failing every edge.
+				if (from == effective_start and not start_blockers.empty()) {
+					if (not occupancy->can_occupy(entity->get_id(), end)) {
+						rejected_by_dynamic = true;
+						return false;
+					}
+					return true;
+				}
 				if (not occupancy->can_occupy(entity->get_id(), ::openage::scenario::swept_aabb(begin, end))) {
 					rejected_by_dynamic = true;
 					return false;
@@ -427,12 +441,40 @@ const time::time_t Move::move_along_path(const std::shared_ptr<GameEntity> &enti
 		// moves to the safe point and halts.
 		coord::phys3 committed_waypoint = cur_waypoint;
 		if (dyn_occ) {
-			openage::gamestate::component::FootprintBounds swept
-				= ::openage::scenario::swept_aabb(
-					occ_bounds_at(prev_waypoint),
-					occ_bounds_at(cur_waypoint));
-			auto blockers = dyn_occ->query(
-				entity->get_id(), swept);
+			const auto prev_occ_bounds = occ_bounds_at(prev_waypoint);
+			const auto initial_blockers = dyn_occ->query(entity->get_id(), prev_occ_bounds);
+			auto segment_blockers = [&](const coord::phys3 &test_point) {
+				auto blockers = dyn_occ->query(
+					entity->get_id(),
+					::openage::scenario::swept_aabb(prev_occ_bounds, occ_bounds_at(test_point)));
+				if (initial_blockers.empty() or blockers.empty()) {
+					return blockers;
+				}
+				const double px = prev_waypoint.ne.to_double();
+				const double py = prev_waypoint.se.to_double();
+				const double tx = test_point.ne.to_double();
+				const double ty = test_point.se.to_double();
+				std::vector<entity_id_t> blocking;
+				blocking.reserve(blockers.size());
+				for (const auto bid : blockers) {
+					if (std::ranges::find(initial_blockers, bid) == initial_blockers.end()) {
+						blocking.push_back(bid);
+						continue;
+					}
+					if (const auto b_bounds = dyn_occ->bounds_of(bid)) {
+						const double bcx = 0.5 * (b_bounds->min_x + b_bounds->max_x);
+						const double bcy = 0.5 * (b_bounds->min_y + b_bounds->max_y);
+						const double prev_d2 = (px - bcx) * (px - bcx) + (py - bcy) * (py - bcy);
+						const double test_d2 = (tx - bcx) * (tx - bcx) + (ty - bcy) * (ty - bcy);
+						if (test_d2 > prev_d2 + 1e-9) {
+							continue;
+						}
+					}
+					blocking.push_back(bid);
+				}
+				return blocking;
+			};
+			auto blockers = segment_blockers(cur_waypoint);
 			if (not blockers.empty()) {
 				blocked = true;
 				// Bisect along prev->cur for the largest t in
@@ -448,7 +490,7 @@ const time::time_t Move::move_along_path(const std::shared_ptr<GameEntity> &enti
 						double mid = (lo + hi) * 0.5;
 						auto test_point = prev_waypoint
 						                  + path_vector.normalize(seg_len * mid);
-						if (dyn_occ->can_occupy(entity->get_id(), ::openage::scenario::swept_aabb(occ_bounds_at(prev_waypoint), occ_bounds_at(test_point)))) {
+						if (segment_blockers(test_point).empty()) {
 							t_safe = mid;
 							lo = mid;
 						}

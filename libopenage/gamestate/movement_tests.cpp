@@ -150,6 +150,18 @@ void movement_replanning() {
 	loop->reach_time(at + time::time_t::from_int(60), state);
 	TESTEQUALS(position->get_positions().get(at + time::time_t::from_int(60)).to_tile() == goal.to_tile(), true);
 	TESTEQUALS(other_position->get_positions().get(at + time::time_t::from_int(60)).to_tile() == start.to_tile(), true);
+
+	// Overlapping movers must be able to separate instead of deadlocking at t_safe=0.
+	at += time::time_t::from_int(61);
+	position->set_position(at, coord::phys3{coord::phys_t::from_double(5.6), coord::phys_t::from_double(4.5), 0});
+	other_position->set_position(at, coord::phys3{coord::phys_t::from_double(5.4), coord::phys_t::from_double(4.5), 0});
+	system::Move::halt(entity, state, at);
+	system::Move::halt(other, state, at);
+	system::Move::move_default(entity, state, goal, at, true);
+	system::Move::move_default(other, state, start, at, true);
+	loop->reach_time(at + time::time_t::from_int(30), state);
+	TESTEQUALS(position->get_positions().get(at + time::time_t::from_int(30)).to_tile() == goal.to_tile(), true);
+	TESTEQUALS(other_position->get_positions().get(at + time::time_t::from_int(30)).to_tile() == start.to_tile(), true);
 }
 
 /** Duplicate death dispatch must not award a second military score. */
@@ -206,7 +218,8 @@ void campaign_scoring() {
 	std::string metadata;
 	std::string legacy;
 	while (std::getline(records, line)) {
-		if (not line.starts_with("#") and not line.starts_with("ENTITY|")) {
+		if (not line.starts_with("#") and not line.starts_with("ENTITY|")
+		    and not line.starts_with("POSITION_KEY|") and not line.starts_with("ANGLE_KEY|")) {
 			metadata += line + "\n";
 			if (not line.starts_with("SCORE|") and not line.starts_with("EXPLORED|")) {
 				legacy += line + "\n";

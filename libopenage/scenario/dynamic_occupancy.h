@@ -135,6 +135,18 @@ public:
 	size_t size() const { return this->records_.size(); }
 
 	/**
+	 * Return the registered bounds for `entity`, if present.
+	 */
+	std::optional<openage::gamestate::component::FootprintBounds> bounds_of(
+		openage::gamestate::entity_id_t entity) const {
+		const auto it = this->records_.find(entity);
+		if (it == this->records_.end()) {
+			return std::nullopt;
+		}
+		return it->second;
+	}
+
+	/**
 	 * Diagnostic: enumerate every (entity, bounds) record
 	 * in stable (entity id) order.
 	 */
