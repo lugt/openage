@@ -6,13 +6,56 @@ import json
 from pathlib import Path
 
 from openage.convert.value_object.conversion.aoc import internal_nyan_names as names
+from openage.convert.value_object.conversion.de2 import internal_nyan_names as de2_names
+from openage.convert.value_object.conversion.hd.ak import internal_nyan_names as ak_names
+from openage.convert.value_object.conversion.hd.fgt import internal_nyan_names as fgt_names
+from openage.convert.value_object.conversion.hd.raj import internal_nyan_names as raj_names
 from openage.scenario.ir import EntityPlacement, PlayerDefinition, TriggerCondition, TriggerDefinition, TriggerEffect, VictoryDefinition
 from original_map import convert_terrain
 
 
 PREFIX = 'ww_mvp.campaign.william_wallace.original_entities'
 RESOURCE_NAMES = ('Food', 'Wood', 'Stone', 'Gold')
-GAMEPLAY_METADATA_VERSION = 1
+GAMEPLAY_METADATA_VERSION = 3
+_LOOKUP_MODULES = (names, fgt_names, ak_names, raj_names, de2_names)
+
+
+def _merge_lookup(table_name):
+    merged = {}
+    for module in _LOOKUP_MODULES:
+        merged.update(getattr(module, table_name, {}))
+    return merged
+
+
+def _de2_unit_lookups():
+    return {83: ('Villager', 'villager'), 293: ('Villager', 'villager')} | _merge_lookup('UNIT_LINE_LOOKUPS')
+
+
+def _de2_building_lookups():
+    return _merge_lookup('BUILDING_LINE_LOOKUPS')
+
+
+def _de2_tech_lookups():
+    return _merge_lookup('TECH_GROUP_LOOKUPS')
+
+
+def _de2_entity_lookups():
+    """Merge AoC/HD/DE2 static entity lookups for converted de2_base FQON resolution."""
+    lookup = _merge_lookup('UNIT_LINE_LOOKUPS') | _merge_lookup('BUILDING_LINE_LOOKUPS') | _merge_lookup('AMBIENT_GROUP_LOOKUPS')
+    for module in _LOOKUP_MODULES:
+        for _, (name, folder, variants, _) in getattr(module, "VARIANT_GROUP_LOOKUPS", {}).items():
+            for variant in variants:
+                lookup[variant] = (name, folder)
+    lookup[83] = lookup[293] = ('Villager', 'villager')
+    lookup[53] = ('Shorefish', 'shore_fish')
+    return lookup
+
+
+def _has_sld(original, graphics, graphic_id):
+    return (
+        0 <= graphic_id < len(graphics)
+        and (original / 'resources/_common/drs/graphics' / (graphics[graphic_id]['file_name'] + '.sld')).is_file()
+    )
 
 
 def _command_categories(units):
@@ -20,25 +63,59 @@ def _command_categories(units):
         f"de2_base.data.game_entity.generic.{folder}.{folder}.{name}": "military"
         if units[identifier]["interface_kind"] == 10
         else "economic"
-        for identifier, (name, folder) in names.BUILDING_LINE_LOOKUPS.items()
+        for identifier, (name, folder) in _de2_building_lookups().items()
+        if 0 <= identifier < len(units) and units[identifier]
     }
 
 
 def _wildlife_kind(unit):
     """Identify live wildlife from the source class and default flight task."""
-    if unit["type"] != 70 or unit.get("speed", 0) <= 0:
+    if unit["type"] != 70 or (unit.get("speed") or 0) <= 0:
         return ""
     if unit["class_"] == 58:
         return "herdable"
     if unit["class_"] == 9:
         return "prey"
-    if unit["class_"] == 10 and "WOLF" in unit["name"].upper():
-        return "wolf"
+    if unit["class_"] == 10:
+        food = sum(item["amount"] for item in (unit.get("resource_storages") or []) if item["type"] == 0)
+        return "prey" if food > 0 else "wolf"
     if any(
         task["action_type"] == 10 and task["is_default"] for task in (unit.get("bird") or {}).get("tasks", [])
     ):
         return "bird"
     return ""
+
+
+def _entity_types(unit):
+    """Return authentic de2_base GameEntityType FQONs for a fallback unit or building."""
+    utype = unit.get("type")
+    uclass = unit.get("class_")
+    if utype == 80:
+        if uclass == 27:
+            return ("ge_type.Building", "ge_type.Wall")
+        if uclass == 39:
+            return ("ge_type.Building", "ge_type.Gate")
+        if uclass == 52:
+            return ("ge_type.Building", "ge_type.Tower")
+        return ("ge_type.Building", "ge_type.BuildingMisc")
+    mapping = {
+        0: ("ge_type.Unit", "ge_type.Archer"),
+        2: ("ge_type.Unit", "ge_type.TradeBoat"),
+        4: ("ge_type.Unit", "ge_type.Villager"),
+        6: ("ge_type.Unit", "ge_type.Infantry"),
+        12: ("ge_type.Unit", "ge_type.Cavalry"),
+        13: ("ge_type.Unit", "ge_type.SiegeWeapon"),
+        18: ("ge_type.Unit", "ge_type.Monk"),
+        20: ("ge_type.Unit", "ge_type.TransportShip"),
+        21: ("ge_type.Unit", "ge_type.Warship"),
+        22: ("ge_type.Unit", "ge_type.Warship"),
+        36: ("ge_type.Unit", "ge_type.Cavalry", "ge_type.CavalryArcher"),
+        43: ("ge_type.Unit", "ge_type.Monk"),
+        47: ("ge_type.Unit", "ge_type.Cavalry", "ge_type.CavalryScout"),
+        55: ("ge_type.Unit", "ge_type.SiegeWeapon", "ge_type.Scorpion"),
+        59: ("ge_type.Unit", "ge_type.TradecCart"),
+    }
+    return mapping.get(uclass, ("ge_type.Unit",))
 
 
 def _animal_definition(identifier, unit, kind, original, graphics, media):
@@ -68,21 +145,32 @@ def _animal_definition(identifier, unit, kind, original, graphics, media):
             abilities.append("Harvestable")
     if kind == "wolf":
         abilities.append("Attack")
+    animal_types = {
+        "bird": "ge_type.DeadOrProjectileOrBird",
+        "herdable": "ge_type.Herdable",
+        "prey": "ge_type.AnimalPrey",
+        "wolf": "ge_type.AnimalPredator",
+    }[kind]
     lines = [
         "",
         f"Unit{identifier}({parent}):",
+        f"    GameEntity.types = {{{animal_types}}}",
         "    GameEntity.abilities = {"
         + ", ".join(abilities + [f"{parent}.{name}" for name in inherited])
         + "}",
         "    GameEntity.variants = {}",
     ]
-    roles = [("Idle", unit["standing_graphic"][0]), ("Move", unit["dead_fish"]["walking_graphic"])]
+    standing_id = unit["standing_graphic"][0]
+    walk_id = (unit.get("dead_fish") or {}).get("walking_graphic", -1)
+    roles = [("Idle", standing_id), ("Move", walk_id if _has_sld(original, graphics, walk_id) else standing_id)]
     if kind != "bird":
-        roles.append(("Death", unit["dying_graphic"]))
+        death_id = unit.get("dying_graphic", -1)
+        roles.append(("Death", death_id if _has_sld(original, graphics, death_id) else standing_id))
     if kind == "wolf":
-        roles.append(("Attack", unit["type_50"]["attack_graphic"]))
+        attack_id = (unit.get("type_50") or {}).get("attack_graphic", -1)
+        roles.append(("Attack", attack_id if _has_sld(original, graphics, attack_id) else standing_id))
     for role, graphic_id in roles:
-        if graphic_id < 0:
+        if graphic_id < 0 or not _has_sld(original, graphics, graphic_id):
             raise ValueError(f"Missing {role} graphic for original animal {identifier}")
         sprite = _sprite(original, graphics[graphic_id], media)
         base = f"{parent}.{role}" if role != "Attack" else "militia.Militia.Attack"
@@ -92,9 +180,10 @@ def _animal_definition(identifier, unit, kind, original, graphics, media):
         if role == "Move":
             lines.append(f"        Move.speed = {unit['speed']}")
         elif role == "Attack":
+            type_50 = unit.get("type_50") or {}
             lines.extend(
                 (
-                    f"        ApplyDiscreteEffect.reload_time = {unit['type_50']['reload_time']}",
+                    f"        ApplyDiscreteEffect.reload_time = {max(float(type_50.get('reload_time') or 2.0), 0.1)}",
                     "        ApplyDiscreteEffect.batches = {Batch}",
                     "",
                     "        Batch(militia.Militia.Attack.Batch):",
@@ -104,7 +193,7 @@ def _animal_definition(identifier, unit, kind, original, graphics, media):
                     "                FlatAttributeChange.change_value = Amount",
                     "",
                     "                Amount(militia.Militia.Attack.Batch.Melee.ChangeAmount):",
-                    f"                    AttributeAmount.amount = {unit['type_50']['displayed_attack']}",
+                    f"                    AttributeAmount.amount = {max(int(type_50.get('displayed_attack') or 1), 1)}",
                 )
             )
         lines.extend(
@@ -157,6 +246,283 @@ def _animal_definition(identifier, unit, kind, original, graphics, media):
                 f"            AttributeSetting.starting_value = {float(unit['hit_points'])}",
             )
         )
+    return lines
+
+
+def _unit_definition(identifier, unit, units, original, graphics, media):
+    """Build a selectable fallback unit definition inheriting Militia/Archer/Galley abilities."""
+    standing_id = unit["standing_graphic"][0]
+    walk_id = (unit.get("dead_fish") or {}).get("walking_graphic", -1)
+    death_id = unit.get("dying_graphic", -1)
+    type_50 = unit.get("type_50") or {}
+    attack_id = type_50.get("attack_graphic", -1)
+    attack_value = type_50.get("displayed_attack", 0) or 0
+    max_range = float(type_50.get("max_range") or 0.0)
+    proj_unit_id = type_50.get("projectile_unit_id", -1)
+    if proj_unit_id is None:
+        proj_unit_id = -1
+    speed = unit.get("speed") or 0
+
+    is_ship = unit.get("class_") in (2, 20, 21, 22)
+    is_ranged = (max_range > 1.5 or proj_unit_id >= 0) and attack_value > 0
+    base_parent = "galley.Galley" if is_ship else "archer.Archer" if is_ranged else "militia.Militia"
+    hitbox_name = "GalleyHitbox" if is_ship else "ArcherHitbox" if is_ranged else "MilitiaHitbox"
+
+    lines = []
+    proj_name = f"Unit{identifier}Projectile"
+    if is_ranged:
+        proj_base = "galley_proj.Projectile0" if is_ship else "archer_proj.Projectile0"
+        proj_unit = units[proj_unit_id] if 0 <= proj_unit_id < len(units) and units[proj_unit_id] else {}
+        proj_speed = float(max(proj_unit.get("speed") or 7.0, 1.0))
+        proj_accuracy = float(type_50.get("accuracy_percent") or 80.0)
+        proj_dispersion = float(type_50.get("accuracy_dispersion") or 0.33)
+        proj_graphic = (proj_unit.get("standing_graphic") or [-1])[0]
+        dmg_type = "Melee" if unit.get("class_") in (6, 12, 13) and max_range <= 1.5 else "Pierce"
+        lines.extend(
+            (
+                "",
+                f"{proj_name}({proj_base}):",
+                f"    Projectile({proj_base}.Projectile):",
+                "        Projectile.accuracy = {Accuracy}",
+                "",
+                f"        Accuracy({proj_base}.Projectile.Accuracy):",
+                f"            Accuracy.accuracy = {proj_accuracy}",
+                f"            Accuracy.accuracy_dispersion = {proj_dispersion}",
+                "",
+                f"    Move({proj_base}.Move):",
+                f"        Move.speed = {proj_speed}",
+            )
+        )
+        if _has_sld(original, graphics, proj_graphic):
+            proj_sprite = _sprite(original, graphics[proj_graphic], media)
+            lines.extend(
+                (
+                    "        Ability.properties = {property.Animated: Animated}",
+                    "",
+                    "        Animated(property.Animated):",
+                    "            Animated.animations = {Animation}",
+                    "",
+                    "            Animation(graphics.Animation):",
+                    f'                Animation.sprite = "{proj_sprite}"',
+                )
+            )
+        lines.extend(
+            (
+                "",
+                f"    Attack({proj_base}.Attack):",
+                "        ApplyDiscreteEffect.batches = {Batch}",
+                "",
+                "        Batch(effect_batch_type.UnorderedBatch):",
+                f"            EffectBatch.effects = {{{dmg_type}}}",
+                "",
+                f"            {dmg_type}(edisc_flac.FlatAttributeChangeDecrease):",
+                f"                FlatAttributeChange.type = de2_base_attr_change_type.{dmg_type}",
+                "                FlatAttributeChange.min_change_value = min_damage.AoE2MinChangeAmount",
+                "                FlatAttributeChange.change_value = ChangeAmount",
+                "                FlatAttributeChange.ignore_protection = {}",
+                "",
+                "                ChangeAmount(attribute.AttributeAmount):",
+                "                    AttributeAmount.type = de2_base_attribute.Health",
+                f"                    AttributeAmount.amount = {int(attack_value)}",
+            )
+        )
+
+    inherited = [
+        "Activity",
+        "Delete",
+        "Despawn",
+        "Named",
+        "Resistance",
+        "SelectableOthers",
+        "SelectableSelf",
+        "Stop",
+        "TerrainRequirement",
+        "Turn",
+        "Visibility",
+        "Formation",
+        "GameEntityStance",
+    ]
+    abilities = ["Idle", "Collision", "LineOfSight", "Live"]
+    if speed > 0:
+        abilities.append("Move")
+    if _has_sld(original, graphics, death_id):
+        abilities.append("Death")
+    if attack_value > 0:
+        abilities.append("Attack")
+
+    types_str = ", ".join(_entity_types(unit))
+    lines.extend(
+        (
+            "",
+            f"Unit{identifier}({base_parent}):",
+            f"    GameEntity.types = {{{types_str}}}",
+            "    GameEntity.abilities = {"
+            + ", ".join(abilities + [f"{base_parent}.{name}" for name in inherited])
+            + "}",
+            "    GameEntity.variants = {}",
+        )
+    )
+    roles = [("Idle", standing_id)]
+    if speed > 0:
+        roles.append(("Move", walk_id if _has_sld(original, graphics, walk_id) else standing_id))
+    if _has_sld(original, graphics, death_id):
+        roles.append(("Death", death_id))
+    if attack_value > 0:
+        roles.append(("Attack", attack_id if _has_sld(original, graphics, attack_id) else standing_id))
+
+    for role, graphic_id in roles:
+        sprite = _sprite(original, graphics[graphic_id], media)
+        base = "ability.Idle" if role == "Idle" else f"{base_parent}.{role}"
+        lines.extend(
+            ("", f"    {role}({base}):", "        Ability.properties = {property.Animated: Animated}")
+        )
+        if role == "Move":
+            lines.append(f"        Move.speed = {float(speed)}")
+        elif role == "Attack":
+            reload_time = max(float(type_50.get("reload_time") or 2.0), 0.1)
+            if is_ranged:
+                min_range = float(type_50.get("min_range") or 0.0)
+                eff_max_range = float(max(max_range, 1.5))
+                lines.extend(
+                    (
+                        f"        ShootProjectile.projectiles = o{{{proj_name}}}",
+                        f"        ShootProjectile.min_range = {min_range}",
+                        f"        ShootProjectile.max_range = {eff_max_range}",
+                        f"        ShootProjectile.reload_time = {reload_time}",
+                    )
+                )
+            else:
+                lines.extend(
+                    (
+                        f"        ApplyDiscreteEffect.reload_time = {reload_time}",
+                        "        ApplyDiscreteEffect.batches = {Batch}",
+                        "",
+                        "        Batch(militia.Militia.Attack.Batch):",
+                        "            EffectBatch.effects = {Melee}",
+                        "",
+                        "            Melee(militia.Militia.Attack.Batch.Melee):",
+                        "                FlatAttributeChange.change_value = Amount",
+                        "",
+                        "                Amount(militia.Militia.Attack.Batch.Melee.ChangeAmount):",
+                        f"                    AttributeAmount.amount = {int(attack_value)}",
+                    )
+                )
+        lines.extend(
+            (
+                "",
+                "        Animated(property.Animated):",
+                "            Animated.animations = {Animation}",
+                "",
+                "            Animation(graphics.Animation):",
+                f'                Animation.sprite = "{sprite}"',
+            )
+        )
+
+    hp = float(max(unit.get("hit_points") or 1, 1))
+    los = float(max(unit.get("line_of_sight") or 0.0, 0.0))
+    rx = float(max(unit.get("collision_size_x") or 0.2, 0.2))
+    ry = float(max(unit.get("collision_size_y") or 0.2, 0.2))
+    lines.extend(
+        (
+            "",
+            f"    Collision({base_parent}.Collision):",
+            "        Collision.hitbox = Hitbox",
+            "",
+            f"        Hitbox({base_parent}.Collision.{hitbox_name}):",
+            f"            Hitbox.radius_x = {rx}",
+            f"            Hitbox.radius_y = {ry}",
+            "",
+            f"    LineOfSight({base_parent}.LineOfSight):",
+            f"        LineOfSight.range = {los}",
+            "",
+            f"    Live({base_parent}.Live):",
+            "        Live.attributes = {Health}",
+            "",
+            f"        Health({base_parent}.Live.Health):",
+            f"            AttributeSetting.max_value = {hp}",
+            f"            AttributeSetting.starting_value = {hp}",
+        )
+    )
+    return lines
+
+
+def _building_definition(identifier, unit, original, graphics, media):
+    """Build a selectable fallback building definition inheriting House abilities."""
+    standing_id = unit["standing_graphic"][0]
+    death_id = unit.get("dying_graphic", -1)
+    has_death = _has_sld(original, graphics, death_id)
+
+    inherited = [
+        "Despawn",
+        "Named",
+        "Resistance",
+        "Selectable",
+        "TerrainRequirement",
+        "VisibilityConstruct0",
+        "Pathable",
+    ]
+    if not has_death:
+        inherited.append("Death")
+
+    abilities = ["Idle", "Collision", "LineOfSight", "Live"]
+    if has_death:
+        abilities.append("Death")
+
+    types_str = ", ".join(_entity_types(unit))
+    lines = [
+        "",
+        f"Unit{identifier}(house.House):",
+        f"    GameEntity.types = {{{types_str}}}",
+        "    GameEntity.abilities = {"
+        + ", ".join(abilities + [f"house.House.{name}" for name in inherited])
+        + "}",
+        "    GameEntity.variants = {}",
+    ]
+    roles = [("Idle", standing_id)]
+    if has_death:
+        roles.append(("Death", death_id))
+    for role, graphic_id in roles:
+        sprite = _sprite(original, graphics[graphic_id], media)
+        base = "ability.Idle" if role == "Idle" else "house.House.Death"
+        lines.extend(
+            (
+                "",
+                f"    {role}({base}):",
+                "        Ability.properties = {property.Animated: Animated}",
+                "",
+                "        Animated(property.Animated):",
+                "            Animated.animations = {Animation}",
+                "",
+                "            Animation(graphics.Animation):",
+                f'                Animation.sprite = "{sprite}"',
+            )
+        )
+
+    hp = float(max(unit.get("hit_points") or 1, 1))
+    los = float(max(unit.get("line_of_sight") or 0.0, 0.0))
+    rx = float(max(unit.get("collision_size_x") or 0.5, 0.5))
+    ry = float(max(unit.get("collision_size_y") or 0.5, 0.5))
+    lines.extend(
+        (
+            "",
+            "    Collision(house.House.Collision):",
+            "        Collision.hitbox = Hitbox",
+            "",
+            "        Hitbox(house.House.Collision.HouseHitbox):",
+            f"            Hitbox.radius_x = {rx}",
+            f"            Hitbox.radius_y = {ry}",
+            "",
+            "    LineOfSight(house.House.LineOfSight):",
+            f"        LineOfSight.range = {los}",
+            "",
+            "    Live(house.House.Live):",
+            "        Live.attributes = {Health}",
+            "",
+            "        Health(house.House.Live.Health):",
+            f"            AttributeSetting.max_value = {hp}",
+            f"            AttributeSetting.starting_value = {hp}",
+        )
+    )
     return lines
 
 
@@ -271,7 +637,9 @@ def prepare_gameplay_graphics(original, de2_base, catalog, civilizations):
             _sprite(original, graphic, destination, stem=stem)
 
         shared = de2_base / "data/game_entity/shared/graphics"
-        for identifier, (_, folder) in names.BUILDING_LINE_LOOKUPS.items():
+        for identifier, (_, folder) in _de2_building_lookups().items():
+            if not (0 <= identifier < len(units)) or not units[identifier]:
+                continue
             unit = units[identifier]
             building = unit.get("building") if unit else None
             if not building:
@@ -280,6 +648,8 @@ def prepare_gameplay_graphics(original, de2_base, catalog, civilizations):
             head = building["head_unit"]
             standing = units[head] if head >= 0 else unit
             directory = de2_base / f"data/game_entity/generic/{folder}/graphics"
+            if not directory.is_dir():
+                continue
             if group is None:
                 export(standing["standing_graphic"][0], directory, f"idle_{folder}")
                 export(building["construction_graphic_id"], shared, f"idle_construct0_override_{folder}")
@@ -300,12 +670,7 @@ def prepare_gameplay_graphics(original, de2_base, catalog, civilizations):
 def _definitions(scene, original, destination, catalog, de2_base_dir=None, media_dir=None):
     units = json.loads(gzip.decompress((catalog / 'raw/civilizations/00-gaia.json.gz').read_bytes()))['units']
     graphics = json.loads(gzip.decompress((catalog / 'raw/graphics.json.gz').read_bytes()))
-    lookup = names.UNIT_LINE_LOOKUPS | names.BUILDING_LINE_LOOKUPS | names.AMBIENT_GROUP_LOOKUPS
-    for identifier, (name, folder, variants, _) in names.VARIANT_GROUP_LOOKUPS.items():
-        for variant in variants:
-            lookup[variant] = (name, folder)
-    lookup[83] = lookup[293] = ('Villager', 'villager')
-    lookup[53] = ('Shorefish', 'shore_fish')
+    lookup = _de2_entity_lookups()
     required = {unit['unit_const'] for unit in scene['units']}
     required.update(effect['object_list_unit_id'] for trigger in scene['triggers'] for effect in trigger['effects']
                     if effect['effect_type'] == 11 and effect.get('object_list_unit_id', -1) >= 0)
@@ -316,9 +681,21 @@ def _definitions(scene, original, destination, catalog, de2_base_dir=None, media
              'import de2_base.data.game_entity.generic.sheep.sheep as sheep',
              'import de2_base.data.game_entity.generic.cliff.cliff as cliff',
              'import de2_base.data.game_entity.generic.forest_tree.forest_tree as forest',
+             'import de2_base.data.game_entity.generic.house.house as house',
+             'import de2_base.data.game_entity.generic.archer.archer as archer',
+             'import de2_base.data.game_entity.generic.archer.projectiles.archer_projectiles as archer_proj',
+             'import de2_base.data.game_entity.generic.galley.galley as galley',
+             'import de2_base.data.game_entity.generic.galley.projectiles.galley_projectiles as galley_proj',
+             'import de2_base.data.effect.discrete.flat_attribute_change.min_damage as min_damage',
+             'import de2_base.data.util.attribute.types as de2_base_attribute',
+             'import de2_base.data.util.attribute_change_type.types as de2_base_attr_change_type',
+             'import de2_base.data.util.game_entity_type.types as ge_type',
              'import engine.util.game_entity as entity', 'import engine.ability.type as ability',
              'import engine.ability.property.type as property', 'import engine.util.graphics as graphics',
              'import engine.util.patch as patch',
+             'import engine.util.attribute as attribute',
+             'import engine.util.effect_batch.type as effect_batch_type',
+             'import engine.effect.discrete.flat_attribute_change.type as edisc_flac',
              'import de2_base.data.tech.generic.loom.loom as base_tech',
              'import de2_base.data.game_entity.generic.militia.militia as militia', '',
              '# Tracking remains in the source scenario but has no standalone DE2 export.',
@@ -333,16 +710,17 @@ def _definitions(scene, original, destination, catalog, de2_base_dir=None, media
     for identifier in sorted(required):
         unit = units[identifier]
         graphic_id = unit['standing_graphic'][0]
-        has_sld = graphic_id >= 0 and (
-            original / 'resources/_common/drs/graphics' / (graphics[graphic_id]['file_name'] + '.sld')
-        ).is_file()
+        has_sld = _has_sld(original, graphics, graphic_id)
         wildlife = _wildlife_kind(unit)
         if wildlife and has_sld:
             fqon = f'{PREFIX}.Unit{identifier}'
             lines.extend(_animal_definition(identifier, unit, wildlife, original, graphics, media))
         elif identifier in lookup and (
-            not has_sld
-            or (de2_base / f'data/game_entity/generic/{lookup[identifier][1]}/graphics/idle_{lookup[identifier][1]}.sprite').is_file()
+            (de2_base / f'data/game_entity/generic/{lookup[identifier][1]}/{lookup[identifier][1]}.nyan').is_file()
+            and (
+                not has_sld
+                or (de2_base / f'data/game_entity/generic/{lookup[identifier][1]}/graphics/idle_{lookup[identifier][1]}.sprite').is_file()
+            )
         ):
             name, folder = lookup[identifier]
             fqon = f'de2_base.data.game_entity.generic.{folder}.{folder}.{name}'
@@ -352,12 +730,22 @@ def _definitions(scene, original, destination, catalog, de2_base_dir=None, media
                 lines.extend(('', f'Unit{identifier}(entity.GameEntity):',
                               '    GameEntity.types = {}', '    GameEntity.abilities = {}',
                               '    GameEntity.modifiers = {}', '    GameEntity.variants = {}'))
-            else:
-                tree = unit['class_'] == 15
-                parent = 'forest.ForestTree' if tree else 'cliff.Cliff'
+            elif unit['class_'] == 15:
                 sprite = _sprite(original, graphics[graphic_id], media)
-                lines.extend(('', f'Unit{identifier}({parent}):',
-                              '    GameEntity.abilities = {' + (', '.join('forest.ForestTree.' + name for name in ('Death', 'Collision', 'Live', 'Named', 'Resistance', 'TerrainRequirement', 'Visibility', 'Selectable', 'Pathable', 'Harvestable')) + ', Idle' if tree else 'Idle, cliff.Cliff.Visibility') + '}',
+                lines.extend(('', f'Unit{identifier}(forest.ForestTree):',
+                              '    GameEntity.abilities = {' + ', '.join('forest.ForestTree.' + name for name in ('Death', 'Collision', 'Live', 'Named', 'Resistance', 'TerrainRequirement', 'Visibility', 'Selectable', 'Pathable', 'Harvestable')) + ', Idle}',
+                              '    GameEntity.variants = {}', '',
+                              '    Idle(ability.Idle):', '        Ability.properties = {property.Animated: Animated}', '',
+                              '        Animated(property.Animated):', '            Animated.animations = {Animation}', '',
+                              '            Animation(graphics.Animation):', f'                Animation.sprite = "{sprite}"'))
+            elif unit.get('selection_effect', 2) != 2 and unit['type'] == 70:
+                lines.extend(_unit_definition(identifier, unit, units, original, graphics, media))
+            elif unit.get('selection_effect', 2) != 2 and unit['type'] == 80:
+                lines.extend(_building_definition(identifier, unit, original, graphics, media))
+            else:
+                sprite = _sprite(original, graphics[graphic_id], media)
+                lines.extend(('', f'Unit{identifier}(cliff.Cliff):',
+                              '    GameEntity.abilities = {Idle, cliff.Cliff.Visibility}',
                               '    GameEntity.variants = {}', '',
                               '    Idle(ability.Idle):', '        Ability.properties = {property.Animated: Animated}', '',
                               '        Animated(property.Animated):', '            Animated.animations = {Animation}', '',
@@ -389,7 +777,12 @@ def _hud_icons(original: Path, destination: Path, catalog: Path, definitions: di
     units = json.loads(gzip.decompress((catalog / "raw/civilizations/00-gaia.json.gz").read_bytes()))["units"]
     technologies = json.loads(gzip.decompress((catalog / "raw/technologies.json.gz").read_bytes()))
     subjects = {}
-    for identifier, (name, folder) in (names.UNIT_LINE_LOOKUPS | names.BUILDING_LINE_LOOKUPS).items():
+    unit_lookups = _de2_unit_lookups()
+    building_lookups = _de2_building_lookups()
+    tech_lookups = _de2_tech_lookups()
+    for identifier, (name, folder) in (unit_lookups | building_lookups).items():
+        if not (0 <= identifier < len(units)) or not units[identifier]:
+            continue
         subjects[f"de2_base.data.game_entity.generic.{folder}.{folder}.{name}"] = (
             units[identifier]["icon_id"],
             "building" if units[identifier]["type"] == 80 else "unit",
@@ -398,7 +791,9 @@ def _hud_icons(original: Path, destination: Path, catalog: Path, definitions: di
     for identifier, definition in definitions.items():
         unit = units[int(identifier)]
         subjects[definition["fqon"]] = (unit["icon_id"], "building" if unit["type"] == 80 else "unit")
-    for identifier, (name, folder) in names.TECH_GROUP_LOOKUPS.items():
+    for identifier, (name, folder) in tech_lookups.items():
+        if not (0 <= identifier < len(technologies)) or not technologies[identifier]:
+            continue
         subjects[f"de2_base.data.tech.generic.{folder}.{folder}.{name}"] = (
             technologies[identifier]["icon_id"],
             "technology",
@@ -426,14 +821,14 @@ def _civilization_actions(catalog, civilization):
     if len(matches) != 1:
         raise ValueError(f'Missing exported civilization availability: {civilization}')
     nodes = json.loads(matches[0].read_text())['nodes']
-    units = ({83: ('Villager', 'villager'), 293: ('Villager', 'villager')}
-             | names.UNIT_LINE_LOOKUPS | names.BUILDING_LINE_LOOKUPS)
+    units = _de2_unit_lookups() | _de2_building_lookups()
+    techs = _de2_tech_lookups()
     allowed = set()
     for node in nodes:
         if not node['available']:
             continue
         technology = node['kind'] == 'technology'
-        definition = (names.TECH_GROUP_LOOKUPS if technology else units).get(node['genie_id'])
+        definition = (techs if technology else units).get(node['genie_id'])
         if definition:
             name, folder = definition
             namespace = 'tech' if technology else 'game_entity'
@@ -456,6 +851,8 @@ def original_scene(template, mission, original, destination, catalog, de2_base_d
     active |= {index for index, player in enumerate(scene['players']) if player['active']}
     players = []
     source_players = []
+    tech_lookups = _de2_tech_lookups()
+    entity_lookups = _de2_unit_lookups() | _de2_building_lookups()
     for index in sorted(active):
         player = scene['players'][index]
         owner = remap[index]
@@ -463,12 +860,11 @@ def original_scene(template, mission, original, destination, catalog, de2_base_d
         players.append(PlayerDefinition(owner, player['tribe_name'] or ('Gaia' if index == 0 else f'Player {index}'), values))
         disabled = []
         for identifier in (player.get('disabled_techs') or []):
-            if identifier in names.TECH_GROUP_LOOKUPS:
-                name, folder = names.TECH_GROUP_LOOKUPS[identifier]
+            if identifier in tech_lookups:
+                name, folder = tech_lookups[identifier]
                 disabled.append(f'de2_base.data.tech.generic.{folder}.{folder}.{name}')
         for identifier in (player.get('disabled_units') or []) + (player.get('disabled_buildings') or []):
-            entry = ({83: ('Villager', 'villager'), 293: ('Villager', 'villager')}
-                     | names.UNIT_LINE_LOOKUPS | names.BUILDING_LINE_LOOKUPS).get(identifier)
+            entry = entity_lookups.get(identifier)
             if entry:
                 name, folder = entry
                 disabled.append(f'de2_base.data.game_entity.generic.{folder}.{folder}.{name}')
@@ -508,7 +904,7 @@ def original_scene(template, mission, original, destination, catalog, de2_base_d
                 'ai_test_variant': scene.get('ai_test_variant', 'original'),
                 'definitions': definitions,
                 'technologies': {str(identifier): f'de2_base.data.tech.generic.{folder}.{folder}.{name}'
-                                 for identifier, (name, folder) in names.TECH_GROUP_LOOKUPS.items()},
+                                 for identifier, (name, folder) in tech_lookups.items()},
                 'player_map': {str(key): value for key, value in remap.items()},
                 'variables': scene.get('variables', []),
                 'triggers': [{key: value for key, value in trigger.items() if key not in ('conditions', 'effects', 'new_effect', 'new_condition')} for trigger in scene['triggers']],

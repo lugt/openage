@@ -175,8 +175,10 @@ def activate_converted_mission(campaign_id: str, mission_id: str) -> None:
         raise ValueError(f"未找到已转换的战役关卡: {campaign_id}/{mission_id}")
     scene = json.loads((source / "scenario.json").read_text())["ScenarioDefinition"]["original_scenario"]
     if scene is not None:
-        sys.path.insert(0, str(ROOT / "bin"))
-        sys.path.insert(0, str(ROOT / "assets/nyan/ww_mvp"))
+        for entry in (ROOT, ROOT / "bin", ROOT / "assets/nyan/ww_mvp"):
+            path = str(entry)
+            if path not in sys.path:
+                sys.path.insert(0, path)
         from original_scene import GAMEPLAY_METADATA_VERSION, original_scene, prepare_gameplay_graphics
 
         if scene.get("gameplay_metadata_version") != GAMEPLAY_METADATA_VERSION:

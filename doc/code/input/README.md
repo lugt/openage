@@ -83,6 +83,10 @@ GUI events are a special case as the GUI exists separately from the application 
 does not automatically receive the same keyboard/mouse inputs. Therefore, the input manager
 may forward keyboard/mouse inputs to the GUI, check if they are accepted, and then process
 the resulting GUI event.
+The window keeps mouse releases with the recipient of the corresponding press.
+A map click selects a point unless movement reaches the platform drag distance in logical pixels.
+The selection box appears when movement reaches that distance.
+Losing focus or moving the pointer with the left button already up cancels a pending selection.
 
 In any case, the resulting `QEvent` representing the raw input is converted to a generalized
 `input::Event` object containing the following information:

@@ -14,6 +14,8 @@
 #include "log/log.h"
 #include "log/message.h"
 
+import openage.gamestate.naval;
+
 
 namespace openage::gamestate::event {
 
@@ -64,6 +66,8 @@ void DeathEventHandler::invoke(
 		return;
 	}
 
+	gstate->invalidate_visibility();
+	gstate->invalidate_economies();
 	gstate->record_enemy_loss(target_id, params.get("killer", player_id_t{UINT64_MAX}), time);
 	entity->render_death(time);
 	log::log(MSG(info) << "DeathEventHandler: target " << target_id
@@ -79,6 +83,10 @@ void DeathEventHandler::invoke(
 		{"target_id", target_id},
 		{"time", time},
 	};
+	if (not entity->embarked_units.empty()) {
+		naval::kill_embarked_passengers(loop, target, gstate, *entity,
+		                                params.get("killer", player_id_t{UINT64_MAX}), time);
+	}
 	if (entity->is_harvestable_carcass()) {
 		if (const auto map = gstate->get_map()) {
 			map->get_dynamic_occupancy()->remove_entity(target_id);

@@ -2,7 +2,9 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -81,6 +83,25 @@ public:
 		std::shared_ptr<openage::gamestate::scenario::NavigationGrid> grid,
 		std::vector<openage::gamestate::component::FootprintBounds> static_obstacles);
 
+	/** Build a navigation service for each movement type on the map. */
+	void set_terrain_navigation(
+		const std::shared_ptr<scenario::StaticOccupancyGrid> &occupancy,
+		const std::vector<component::FootprintBounds> &obstacles);
+
+	/** Build a navigation service for each movement type, keyed by static entity id. */
+	void set_terrain_navigation(
+		const std::shared_ptr<scenario::StaticOccupancyGrid> &occupancy,
+		const std::map<entity_id_t, component::FootprintBounds> &obstacles);
+
+	/** Remove a static obstacle (e.g., depleted tree or destroyed building) and rebuild navigation. */
+	void remove_static_obstacle(entity_id_t id);
+
+	/** Return the navigation service for the entity's Move ability. */
+	const std::shared_ptr<pathfinding::NavigationService> &get_navigation_service(GameEntity &entity) const;
+
+	/** Return the navigation service for an explicit path type. */
+	const std::shared_ptr<pathfinding::NavigationService> &get_navigation_service(const nyan::fqon_t &path_type) const;
+
 	/**
 	 * P4.4C: get the NavigationService. Returns nullptr until
 	 * set_navigation_service() has been called.
@@ -102,6 +123,10 @@ public:
 	&get_dynamic_occupancy() const {
 		return this->dynamic_occupancy;
 	}
+
+	/** Opaque cached IslandMap topology handle (reset on navigation rebuilds). */
+	std::shared_ptr<const void> get_island_map_cache() const;
+	void set_island_map_cache(std::shared_ptr<const void> cache) const;
 
 private:
 	/**
@@ -128,12 +153,19 @@ private:
 	 */
 	std::shared_ptr<openage::pathfinding::NavigationService> navigation_service;
 
+	std::unordered_map<nyan::fqon_t, std::shared_ptr<pathfinding::NavigationService>> typed_navigation;
+	std::shared_ptr<scenario::StaticOccupancyGrid> static_occupancy;
+	std::map<entity_id_t, component::FootprintBounds> static_obstacle_bounds;
+
 	/**
 	 * P4.4F.1: shared DynamicOccupancy for the map. The
 	 * Map owns the instance; move.cpp and the production
 	 * removal handler read / write it.
 	 */
 	std::shared_ptr<openage::scenario::DynamicOccupancy> dynamic_occupancy;
+
+	mutable std::mutex island_map_mutex;
+	mutable std::shared_ptr<const void> island_map_cache;
 };
 
 /**
@@ -160,4 +192,3 @@ void register_entity_in_dynamic_occupancy(
 
 } // namespace gamestate
 } // namespace openage
-

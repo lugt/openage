@@ -157,6 +157,9 @@ public:
 	virtual ~NavigationGrid() = default;
 
 	virtual bool is_walkable(CellPosition cell) const = 0;
+	virtual bool is_terrain_walkable(CellPosition cell) const {
+		return this->is_walkable(cell);
+	}
 	virtual double cost(CellPosition cell) const = 0;
 };
 
@@ -170,16 +173,18 @@ class TerrainNavigationGrid final : public NavigationGrid {
 public:
 	TerrainNavigationGrid(
 		const std::shared_ptr<StaticOccupancyGrid> &static_occ,
-		const std::shared_ptr<Terrain> &terrain);
+		const std::shared_ptr<Terrain> &terrain,
+		const std::string &path_type = {});
 
 	bool is_walkable(CellPosition cell) const override;
+	bool is_terrain_walkable(CellPosition cell) const override;
 	double cost(CellPosition cell) const override;
 
 private:
 	std::shared_ptr<StaticOccupancyGrid> occ_;
 	size_t width_{0};
 	size_t height_{0};
-	std::vector<uint8_t> land_costs_;
+	std::vector<uint8_t> terrain_costs_;
 };
 
 

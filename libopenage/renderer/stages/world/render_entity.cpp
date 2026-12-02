@@ -53,6 +53,17 @@ void RenderEntity::update(const uint32_t ref_id,
 	this->last_update = time;
 }
 
+void RenderEntity::update_placement_preview(const coord::phys3 &position, coord::phys_angle_t angle,
+                                            const std::string &animation_path, uint32_t owner) {
+	std::unique_lock lock{this->mutex};
+
+	this->owner = owner;
+	this->position.set_insert(time::TIME_ZERO, position.to_scene3());
+	this->angle.set_insert(time::TIME_ZERO, angle);
+	this->animation_path.set_insert(time::TIME_ZERO, animation_path);
+	this->changed = true;
+}
+
 void RenderEntity::mark_removed(const time::time_t &at) {
 	this->removal_time = at;
 	this->removed.store(true);

@@ -15,6 +15,7 @@
 #include "renderer/resources/texture_data.h"
 #include "renderer/shader_program.h"
 #include "renderer/stages/world/object.h"
+#include "renderer/stages/world/render_entity.h"
 #include "renderer/texture.h"
 #include "renderer/window.h"
 #include "time/clock.h"
@@ -51,6 +52,32 @@ WorldRenderStage::WorldRenderStage(const std::shared_ptr<Window> &window,
 
 std::shared_ptr<renderer::RenderPass> WorldRenderStage::get_render_pass() {
 	return this->render_pass;
+}
+
+std::shared_ptr<renderer::RenderPass> WorldRenderStage::get_placement_render_pass() {
+	return this->placement_render_pass;
+}
+
+void WorldRenderStage::set_placement_preview(std::optional<PlacementPreview> preview) {
+	if (this->placement_preview == preview) {
+		return;
+	}
+	this->placement_preview = std::move(preview);
+	if (not this->placement_preview) {
+		this->placement_render_pass->clear_renderables();
+		this->placement_object.reset();
+		this->placement_entity.reset();
+		return;
+	}
+	const auto &[animation, position, angle, owner] = *this->placement_preview;
+	if (not this->placement_entity) {
+		this->placement_entity = std::make_shared<RenderEntity>();
+		this->placement_object = std::make_shared<WorldObject>(this->asset_manager);
+	}
+	this->placement_entity->update_placement_preview(position, angle, animation, owner);
+	if (this->placement_object->get_uniforms().empty()) {
+		this->placement_object->set_render_entity(this->placement_entity);
+	}
 }
 
 void WorldRenderStage::add_render_entity(const std::shared_ptr<RenderEntity> entity) {
@@ -96,43 +123,45 @@ void WorldRenderStage::update() {
 		}
 
 		if (obj->is_changed() or obj->get_uniforms().empty()) {
-			if (obj->requires_renderable()) {
-				this->render_pass->remove_renderables(obj->get_uniforms());
-				auto layer_positions = obj->get_layer_positions(current_time);
-				static const Eigen::Matrix4f model_matrix = obj->get_model_matrix();
-
-				std::vector<std::shared_ptr<renderer::UniformInput>> transform_unifs;
-				for (auto layer_pos : layer_positions) {
-					// Set uniforms that don't change or are not changed often
-					auto layer_unifs = this->display_shader->new_uniform_input(
-						"model",
-						model_matrix,
-						"flip_x",
-						false,
-						"flip_y",
-						false,
-						"u_id",
-						obj->get_id());
-
-					Renderable display_obj{
-						layer_unifs,
-						this->default_geometry,
-						true,
-						true,
-					};
-					this->render_pass->add_renderables(std::move(display_obj), layer_pos);
-					transform_unifs.push_back(layer_unifs);
-				}
-
-				obj->clear_requires_renderable();
-
-				// update remaining uniforms for the object
-				obj->set_uniforms(std::move(transform_unifs));
-			}
+			this->update_renderables(*obj, *this->render_pass, current_time, 1.0f, true);
 		}
 		obj->update_uniforms(current_time, this->visibility.get());
 		obj->clear_changed_flag();
 	}
+	if (this->placement_object) {
+		const auto at = time::TIME_ZERO;
+		auto &object = *this->placement_object;
+		object.fetch_updates(at);
+		this->update_renderables(object, *this->placement_render_pass, at, 0.52f, false);
+		object.update_uniforms(at, nullptr);
+		object.clear_changed_flag();
+	}
+}
+
+void WorldRenderStage::update_renderables(WorldObject &object, RenderPass &pass, const time::time_t &at,
+                                          float opacity, bool world_depth) {
+	if (not object.requires_renderable()) {
+		return;
+	}
+	pass.remove_renderables(object.get_uniforms());
+	const auto layer_positions = object.get_layer_positions(at);
+	const auto model_matrix = object.get_model_matrix();
+
+	std::vector<std::shared_ptr<renderer::UniformInput>> uniforms;
+	for (auto layer_pos : layer_positions) {
+		auto layer = this->display_shader->new_uniform_input(
+			"model", model_matrix,
+			"flip_x", false,
+			"flip_y", false,
+			"u_id", object.get_id(),
+			"opacity", opacity);
+
+		// The preview is blended onto the screen once, from its own color pass.
+		pass.add_renderables(Renderable{layer, this->default_geometry, world_depth, world_depth}, layer_pos);
+		uniforms.push_back(layer);
+	}
+	object.clear_requires_renderable();
+	object.set_uniforms(std::move(uniforms));
 }
 
 std::optional<uint32_t> WorldRenderStage::pick(size_t x, size_t y) const {
@@ -163,6 +192,18 @@ void WorldRenderStage::resize(size_t width, size_t height) {
 
 	auto fbo = this->renderer->create_texture_target({this->output_texture, this->depth_texture, this->id_texture});
 	this->render_pass->set_target(fbo);
+	this->resize_placement_target(width, height);
+}
+
+void WorldRenderStage::resize_placement_target(size_t width, size_t height) {
+	auto color = this->renderer->add_texture(resources::Texture2dInfo(width, height, resources::pixel_format::rgba8));
+	auto target = this->renderer->create_texture_target({color});
+	if (this->placement_render_pass) {
+		this->placement_render_pass->set_target(target);
+	}
+	else {
+		this->placement_render_pass = this->renderer->add_render_pass({}, target);
+	}
 }
 
 void WorldRenderStage::initialize_render_pass(size_t width,
@@ -191,6 +232,7 @@ void WorldRenderStage::initialize_render_pass(size_t width,
 
 	auto fbo = this->renderer->create_texture_target({this->output_texture, this->depth_texture, this->id_texture});
 	this->render_pass = this->renderer->add_render_pass({}, fbo);
+	this->resize_placement_target(width, height);
 }
 
 void WorldRenderStage::init_uniform_ids() {

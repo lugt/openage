@@ -17,12 +17,17 @@
 #include "scenario/trigger/mission_state.h"
 #include "scenario/trigger/trigger_runtime.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <QBuffer>
 #include <QClipboard>
 #include <QGuiApplication>
 #include <string>
 #include <utility>
+
+import openage.gamestate.commerce;
+import openage.gamestate.island_map;
 
 
 namespace openage::presenter {
@@ -64,6 +69,9 @@ void HudQmlAdapter::attach(
 		});
 	if (const auto &runtime = sim.get_trigger_runtime()) {
 		runtime->mission_state().set_objective_listener([this] {
+			this->refresh_mission();
+		});
+		runtime->mission_state().set_defeat_listener([this](const std::string &) {
 			this->refresh_mission();
 		});
 	}
@@ -120,7 +128,50 @@ void HudQmlAdapter::set_minimap(QImage image) {
 void HudQmlAdapter::set_diplomacy(QVariantList players) {
 	if (players != this->relations) {
 		this->relations = std::move(players);
+		if (this->relations.isEmpty()) {
+			this->close_diplomacy();
+		}
 		emit this->diplomacy_changed();
+	}
+}
+
+void HudQmlAdapter::toggleDiplomacy() {
+	if (not this->close_diplomacy() and not this->relations.isEmpty()) {
+		this->diplomacy_open_ = true;
+		emit this->diplomacy_open_changed();
+	}
+}
+
+bool HudQmlAdapter::close_diplomacy() {
+	if (not this->diplomacy_open_) {
+		return false;
+	}
+	this->diplomacy_open_ = false;
+	emit this->diplomacy_open_changed();
+	return true;
+}
+
+void HudQmlAdapter::set_commerce_selection(bool market_visible, int transport_count, int transport_capacity) {
+	if (this->market_visible_ == market_visible
+	    and this->transport_count_ == transport_count
+	    and this->transport_capacity_ == transport_capacity) {
+		return;
+	}
+	this->market_visible_ = market_visible;
+	this->transport_count_ = transport_count;
+	this->transport_capacity_ = transport_capacity;
+	emit this->selection_details_changed();
+}
+
+void HudQmlAdapter::resignGame() {
+	this->closeMenu();
+	emit this->resign_requested();
+}
+
+void HudQmlAdapter::dismissDefeatBanner() {
+	if (not this->defeat_dismissed_) {
+		this->defeat_dismissed_ = true;
+		emit this->mission_changed();
 	}
 }
 
@@ -268,13 +319,21 @@ bool HudQmlAdapter::is_interactive(qreal x, qreal y, qreal width, qreal height) 
 		return true;
 	}
 	const auto objective_top = width < this->economy_bar_width() + 316 ? this->economy_bar_height() + 20 : 12;
-	const auto diplomacy_top = width < 534 ? objective_top + 118 : this->economy_bar_height() + 20;
 	const bool map_and_commands = y >= height - this->command_bar_height() and y < height;
 	const bool economy_bar = x >= 12 and x < 12 + this->economy_bar_width()
 	                      and x < width - 12 and y >= 12 and y < 12 + this->economy_bar_height();
-	const bool diplomacy = not this->relations.isEmpty()
-	                    and x >= 12 and x < 242 and x < width - 12
-	                    and y >= diplomacy_top and y < diplomacy_top + 32 + 28 * this->relations.size();
+	const bool diplomacy = this->diplomacy_open_ and this->diplomacy_bounds_.contains(x, y);
+	const auto command_top = height - this->command_bar_height();
+	const int commerce_height = (this->market_visible_ ? 110 : 0) + (this->transport_capacity_ > 0 ? 30 : 0);
+	const bool commerce = commerce_height > 0 and not this->local_resigned_
+	                   and x >= 8 and x < 258 and y >= command_top - commerce_height - 24 and y < command_top - 8;
+	const bool defeat_banner_visible = (this->ms_defeat_ or this->local_resigned_)
+	                                and not this->ms_victory_ and not this->defeat_dismissed_;
+	const qreal defeat_x0 = (width - 380) * 0.5;
+	const qreal defeat_y0 = (height - 185) * 0.5;
+	const bool defeat_banner = defeat_banner_visible
+	                        and x >= defeat_x0 and x < defeat_x0 + 380
+	                        and y >= defeat_y0 and y < defeat_y0 + 185;
 	const bool objectives = x >= width - 292 and x >= 12 and x < width - 12
 	                     and y >= objective_top and y < objective_top + 110;
 	const bool chat_box = this->chat_open_
@@ -286,7 +345,7 @@ bool HudQmlAdapter::is_interactive(qreal x, qreal y, qreal width, qreal height) 
 	const bool leaderboard = not this->ranking.isEmpty() and x >= width - 252 and x < width - 12
 	                      and y >= height - this->command_bar_height() - 44 - 26 * this->ranking.size()
 	                      and y < height - this->command_bar_height() - 12;
-	return map_and_commands or economy_bar or diplomacy or objectives or chat_box or menu_btn or leaderboard;
+	return map_and_commands or economy_bar or diplomacy or commerce or objectives or chat_box or menu_btn or leaderboard or defeat_banner;
 }
 
 void HudQmlAdapter::openChat() {
@@ -461,8 +520,13 @@ void HudQmlAdapter::loadGame(const QString &slotName) {
 	std::string err;
 	if (gamestate::GameSaveManager::load_from_file(*this->sim_, path, &err)) {
 		this->menu_status_ = QStringLiteral("Loaded: %1").arg(clean);
+		this->defeat_dismissed_ = false;
+		this->ms_defeat_ = false;
+		this->ms_defeat_reason_.clear();
+		this->discovery_player_.reset();
 		this->refresh_economy(0);
 		this->refresh_mission();
+		emit this->mission_changed();
 		emit this->game_loaded();
 		emit this->settings_changed();
 		this->closeMenu();
@@ -503,12 +567,34 @@ void HudQmlAdapter::set_idle_villagers(int count) {
 
 void HudQmlAdapter::refresh_economy(gamestate::player_id_t player) {
 	const auto state = this->sim_->get_game()->get_state();
+	const auto map = state->get_map();
+	const bool fog_enabled = state->is_fog_enabled();
+	const auto vision = fog_enabled ? state->visibility(player) : nullptr;
+	const auto explored = vision ? vision->explored_tiles
+	                     : (map and not fog_enabled ? map->get_size()[0] * map->get_size()[1] : size_t{0});
+	if (this->discovery_map_.lock() != map or this->discovery_player_ != player
+	    or this->discovery_explored_tiles_ != explored) {
+		this->discovery_map_ = map;
+		this->discovery_player_ = player;
+		this->discovery_explored_tiles_ = explored;
+		int count = 0;
+		if (map and (vision or not fog_enabled)) {
+			const auto topology = gamestate::island_map::IslandMap::for_map(*map);
+			const auto islands = topology->detect_islands_for_player(vision.get());
+			count = std::ranges::count_if(islands, &gamestate::island_map::IslandDiscovery::discovered);
+		}
+		if (count != this->discovered_island_count_) {
+			this->discovered_island_count_ = count;
+			emit this->island_discovery_changed();
+		}
+	}
 	QVariantList rows;
 	for (const auto &score : state->player_scores()) {
 		rows.push_back(QVariantMap{
 			{"player", static_cast<qulonglong>(score.player)},
 			{"name", QString::fromStdString(score.name)},
 			{"score", static_cast<qlonglong>(score.total)},
+			{"eliminated", score.eliminated},
 			{"details", tr("Military: %1\nResources and surviving assets: %2\nTechnology and exploration: %3")
 			                .arg(score.military).arg(score.economy).arg(score.technology)},
 		});
@@ -518,7 +604,47 @@ void HudQmlAdapter::refresh_economy(gamestate::player_id_t player) {
 		emit this->leaderboard_changed();
 	}
 	const auto snapshot = state->player_economy(player);
-	if (snapshot != this->economy) {
+	const auto sim_now = (this->sim_ and this->sim_->get_time_loop() and this->sim_->get_time_loop()->get_clock())
+	                       ? this->sim_->get_time_loop()->get_clock()->get_time()
+	                       : time::time_t{0};
+	bool res_changed = false;
+	const bool next_resigned = state->get_players().contains(player) and state->get_player(player)->is_resigned();
+	if (next_resigned != this->local_resigned_) {
+		this->local_resigned_ = next_resigned;
+		res_changed = true;
+	}
+	const bool next_has_market = gamestate::commerce::player_has_completed_market(*state, player, sim_now);
+	if (next_has_market != this->has_market_) {
+		this->has_market_ = next_has_market;
+		res_changed = true;
+	}
+	if (state->get_players().contains(player)) {
+		const auto &p = *state->get_player(player);
+		const auto market = state->get_market_state();
+		const int fee_pct = static_cast<int>(std::llround(gamestate::commerce::market_fee_rate(market, p) * 100.0));
+		const int tax_pct = static_cast<int>(std::llround(gamestate::commerce::tribute_tax_rate(p) * 100.0));
+		const qint64 bf = gamestate::commerce::quote_market_buy(market, p, gamestate::MarketCommodity::Food, 1).gold_amount;
+		const qint64 sf = gamestate::commerce::quote_market_sell(market, p, gamestate::MarketCommodity::Food, 1).gold_amount;
+		const qint64 bw = gamestate::commerce::quote_market_buy(market, p, gamestate::MarketCommodity::Wood, 1).gold_amount;
+		const qint64 sw = gamestate::commerce::quote_market_sell(market, p, gamestate::MarketCommodity::Wood, 1).gold_amount;
+		const qint64 bs = gamestate::commerce::quote_market_buy(market, p, gamestate::MarketCommodity::Stone, 1).gold_amount;
+		const qint64 ss = gamestate::commerce::quote_market_sell(market, p, gamestate::MarketCommodity::Stone, 1).gold_amount;
+		if (fee_pct != this->market_fee_pct_ or tax_pct != this->tribute_tax_pct_
+		    or bf != this->mk_buy_food_ or sf != this->mk_sell_food_
+		    or bw != this->mk_buy_wood_ or sw != this->mk_sell_wood_
+		    or bs != this->mk_buy_stone_ or ss != this->mk_sell_stone_) {
+			this->market_fee_pct_ = fee_pct;
+			this->tribute_tax_pct_ = tax_pct;
+			this->mk_buy_food_ = bf;
+			this->mk_sell_food_ = sf;
+			this->mk_buy_wood_ = bw;
+			this->mk_sell_wood_ = sw;
+			this->mk_buy_stone_ = bs;
+			this->mk_sell_stone_ = ss;
+			res_changed = true;
+		}
+	}
+	if (snapshot != this->economy or res_changed) {
 		this->economy = snapshot;
 		emit this->economy_changed();
 	}
@@ -562,6 +688,8 @@ void HudQmlAdapter::refresh_mission() {
 		this->ms_lifecycle_ = QString::fromStdString(view.lifecycle());
 		this->ms_victory_ = view.is_victory();
 		this->ms_reason_ = QString::fromStdString(view.victory_reason());
+		this->ms_defeat_ = view.is_defeat();
+		this->ms_defeat_reason_ = QString::fromStdString(view.defeat_reason());
 		this->ms_defeat_state_ = QStringLiteral("INACTIVE");
 		for (const auto &objective : view.objectives()) {
 			if (objective.id == "mission_01.defeat_enemy") {

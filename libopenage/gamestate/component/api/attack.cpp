@@ -5,9 +5,11 @@
 #include <nyan/nyan.h>
 
 #include <algorithm>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
+#include "gamestate/api/animation.h"
 #include "gamestate/component/types.h"
 
 
@@ -41,6 +43,85 @@ double Attack::get_attack_range() const {
 		return static_cast<double>(ability.get_int("RangedDiscreteEffect.max_range"));
 	}
 	return DEFAULT_MELEE_RANGE;
+}
+
+bool Attack::is_ranged_projectile() const {
+	return this->get_ability().extends("engine.ability.type.ShootProjectile");
+}
+
+double Attack::get_min_range() const {
+	const auto &ability = this->get_ability();
+	if (ability.extends("engine.ability.type.ShootProjectile") and ability.has("ShootProjectile.min_range")) {
+		return ability.get_float("ShootProjectile.min_range");
+	}
+	return 0.0;
+}
+
+ProjectileSpec Attack::get_projectile_spec() const {
+	ProjectileSpec spec;
+	spec.min_range = this->get_min_range();
+	const auto &ability = this->get_ability();
+	if (not ability.extends("engine.ability.type.ShootProjectile")
+	    or not ability.has("ShootProjectile.projectiles")) {
+		return spec;
+	}
+	auto view = ability.get_view();
+	auto projectiles = ability.get<nyan::OrderedSet>("ShootProjectile.projectiles");
+	for (const auto &entry : projectiles->get()) {
+		auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr());
+		if (not ref) {
+			continue;
+		}
+		const auto &proj_fqon = ref->get_name();
+		if (proj_fqon.find("mangonel") != std::string::npos
+		    or proj_fqon.find("onager") != std::string::npos
+		    or proj_fqon.find("bombard_cannon") != std::string::npos
+		    or ability.get_name().find("mangonel") != std::string::npos
+		    or ability.get_name().find("onager") != std::string::npos
+		    or ability.get_name().find("bombard_cannon") != std::string::npos) {
+			spec.splash_radius = 1.0;
+		}
+		auto proj = view->get_object(proj_fqon);
+		if (not proj.has("GameEntity.abilities")) {
+			continue;
+		}
+		for (const auto &ability_fqon : proj.get_set("GameEntity.abilities")) {
+			auto val = std::dynamic_pointer_cast<nyan::ObjectValue>(ability_fqon.get_ptr());
+			if (not val) {
+				continue;
+			}
+			auto sub = view->get_object(val->get_name());
+			if (sub.extends("engine.ability.type.Move")) {
+				if (sub.has("Move.speed")) {
+					spec.speed = std::max(1.0, sub.get_float("Move.speed"));
+				}
+				spec.sprite_path = api::APIAnimation::get_ability_animation_path(sub);
+			}
+			else if (sub.extends("engine.ability.type.Projectile")) {
+				if (sub.has("Projectile.arc")) {
+					spec.arc = sub.get_float("Projectile.arc");
+				}
+				if (sub.has("Projectile.accuracy")) {
+					for (const auto &acc_holder : sub.get_set("Projectile.accuracy")) {
+						auto acc_val = std::dynamic_pointer_cast<nyan::ObjectValue>(acc_holder.get_ptr());
+						if (not acc_val) {
+							continue;
+						}
+						auto acc = view->get_object(acc_val->get_name());
+						if (acc.has("Accuracy.accuracy")) {
+							spec.accuracy = acc.get_float("Accuracy.accuracy");
+						}
+						if (acc.has("Accuracy.accuracy_dispersion")) {
+							spec.dispersion = acc.get_float("Accuracy.accuracy_dispersion");
+						}
+						break;
+					}
+				}
+			}
+		}
+		break;
+	}
+	return spec;
 }
 
 namespace {
@@ -158,16 +239,45 @@ bool visit_first_decrease_effect(const nyan::Object &ability, Visitor &&visit) {
 	return false;
 }
 
+std::optional<nyan::Object> resolve_damage_ability(const nyan::Object &ability, bool use_projectile_damage) {
+	if (not ability.extends("engine.ability.type.ShootProjectile")) {
+		return ability;
+	}
+	if (not use_projectile_damage or not ability.has("ShootProjectile.projectiles")) {
+		return std::nullopt;
+	}
+	auto view = ability.get_view();
+	auto projectiles = ability.get<nyan::OrderedSet>("ShootProjectile.projectiles");
+	for (const auto &entry : projectiles->get()) {
+		auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr());
+		if (not ref) {
+			continue;
+		}
+		auto proj = view->get_object(ref->get_name());
+		if (not proj.has("GameEntity.abilities")) {
+			continue;
+		}
+		for (const auto &ability_fqon : stable_object_fqons(proj.get_set("GameEntity.abilities"))) {
+			auto sub = view->get_object(ability_fqon);
+			if (sub.extends("engine.ability.type.ApplyDiscreteEffect")) {
+				return sub;
+			}
+		}
+	}
+	return std::nullopt;
+}
+
 } // anonymous namespace
 
 
 int64_t Attack::get_damage() const {
-	if (this->get_ability().extends("engine.ability.type.ShootProjectile")) {
+	const auto resolved = resolve_damage_ability(this->get_ability(), this->use_projectile_damage);
+	if (not resolved) {
 		return 200;
 	}
 	int64_t damage = 0;
 	visit_first_decrease_effect(
-		this->get_ability(),
+		*resolved,
 		[&](const nyan::Object &effect) {
 			if (effect.has("FlatAttributeChange.change_value")) {
 				auto change_value = effect.get_object("FlatAttributeChange.change_value");
@@ -180,7 +290,8 @@ int64_t Attack::get_damage() const {
 }
 
 int64_t Attack::get_damage_against(const nyan::Object &resistance) const {
-	if (this->get_ability().extends("engine.ability.type.ShootProjectile")) {
+	const auto resolved = resolve_damage_ability(this->get_ability(), this->use_projectile_damage);
+	if (not resolved) {
 		return 200;
 	}
 	std::unordered_map<nyan::fqon_t, int64_t> armor;
@@ -194,7 +305,7 @@ int64_t Attack::get_damage_against(const nyan::Object &resistance) const {
 		}
 	}
 
-	const auto &attack = this->get_ability();
+	const auto &attack = *resolved;
 	auto attack_view = attack.get_view();
 	int64_t total = 0;
 	int64_t fallback = 0;
@@ -227,12 +338,13 @@ int64_t Attack::get_damage_against(const nyan::Object &resistance) const {
 }
 
 nyan::fqon_t Attack::get_health_attribute_fqon() const {
-	if (this->get_ability().extends("engine.ability.type.ShootProjectile")) {
+	const auto resolved = resolve_damage_ability(this->get_ability(), this->use_projectile_damage);
+	if (not resolved) {
 		return "de2_base.data.util.attribute.types.Health";
 	}
 	nyan::fqon_t fqon;
 	visit_first_decrease_effect(
-		this->get_ability(),
+		*resolved,
 		[&](const nyan::Object &effect) {
 			if (effect.has("FlatAttributeChange.change_value")) {
 				auto change_value = effect.get_object("FlatAttributeChange.change_value");
@@ -241,7 +353,7 @@ nyan::fqon_t Attack::get_health_attribute_fqon() const {
 				}
 			}
 		});
-	return fqon;
+	return fqon.empty() ? nyan::fqon_t{"de2_base.data.util.attribute.types.Health"} : fqon;
 }
 
 bool Attack::is_active() const {

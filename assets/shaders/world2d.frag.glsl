@@ -9,6 +9,7 @@ uniform sampler2D tex;
 uniform uint u_id;
 uniform uint player_color;
 uniform bool fog_hidden;
+uniform float opacity;
 
 const vec3 team_colors[8] = vec3[8](
 	vec3(0.20, 0.45, 1.00), vec3(1.00, 0.20, 0.16),
@@ -47,5 +48,6 @@ void main() {
 	} else {
 		col = tex_val;
 	}
+	col.a *= opacity;
 	id = u_id;
 }

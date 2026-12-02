@@ -20,7 +20,14 @@ component_t Live::get_type() const {
 	return component_t::LIVE;
 }
 
+void Live::set_attribute_max(const nyan::fqon_t &attribute, int64_t max_value) {
+	this->max_overrides.insert_or_assign(attribute, max_value);
+}
+
 std::optional<int64_t> Live::get_attribute_max(const nyan::fqon_t &attribute) const {
+	if (const auto found = this->max_overrides.find(attribute); found != this->max_overrides.end()) {
+		return found->second;
+	}
 	const auto &ability = this->get_ability();
 	for (const auto &value : ability.get_set("Live.attributes")) {
 		auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(value.get_ptr());

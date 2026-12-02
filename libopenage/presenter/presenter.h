@@ -230,16 +230,30 @@ protected:
 	 */
 	std::shared_ptr<HudQmlAdapter> mission_hud;
 	void send_economy_action(gamestate::entity_id_t actor, const nyan::fqon_t &option,
-	                         std::optional<coord::phys3> position = std::nullopt);
+	                         std::optional<coord::phys3> position = std::nullopt,
+	                         coord::phys_angle_t building_angle = 0);
+
+	/** Project the cursor onto the same snapped anchor used by construction. */
+	std::optional<coord::phys3> building_placement_at(const QPointF &point) const;
+	void update_building_preview();
 	bool handle_gameplay_hotkey(const QKeyEvent &ev);
 	bool jump_to_next_matching(
 		const std::string &cycle_key,
 		const std::function<bool(gamestate::GameEntity &, time::time_t)> &pred);
 	std::array<std::vector<gamestate::entity_id_t>, 10> control_groups_;
 	std::unordered_map<std::string, size_t> hotkey_cycle_index_;
-	std::optional<std::pair<gamestate::entity_id_t, nyan::fqon_t>> pending_build;
+	struct PendingBuild {
+		gamestate::entity_id_t builder;
+		gamestate::player_id_t owner;
+		nyan::fqon_t action;
+		nyan::fqon_t subject;
+		std::string animation;
+		int rotation{0};
+	};
+	std::optional<PendingBuild> pending_build;
 	std::optional<gamestate::entity_id_t> pending_repair;
-	bool placement_pressed = false;
+	std::optional<std::vector<gamestate::entity_id_t>> pending_disembark;
+	Qt::MouseButtons placement_buttons;
 	bool attack_pointer = false;
 	bool frame_rendered = false;
 	bool first_frame_logged = false;

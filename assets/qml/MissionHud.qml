@@ -253,10 +253,27 @@ Item {
 			anchors.margins: 8
 			spacing: 4
 
-			Text {
-				text: "Objectives"
-				color: accentColor
-				font.bold: true
+			Item {
+				width: parent.width
+				height: diplomacyButton.visible ? diplomacyButton.height : objectiveTitle.implicitHeight
+				Text {
+					id: objectiveTitle
+					anchors.verticalCenter: parent.verticalCenter
+					text: qsTr("Objectives")
+					color: accentColor
+					font.bold: true
+				}
+				CommandButton {
+					id: diplomacyButton
+					objectName: "diplomacyButton"
+					anchors.right: parent.right
+					width: 104
+					height: 25
+					label: qsTr("Diplomacy")
+					active: hud.diplomacyOpen
+					visible: hud.diplomacy.length > 0
+					onPressed: hud.toggleDiplomacy()
+				}
 			}
 			Text {
 				text: hud.missionStockpile.length > 0 ? hud.missionStockpile
@@ -278,62 +295,150 @@ Item {
 	}
 
 	Rectangle {
-		anchors.left: parent.left
-		anchors.top: parent.top
-		anchors.margins: 12
-		anchors.topMargin: root.width < 534 ? objectivePanel.y + objectivePanel.height + 8 : economyBar.y + economyBar.height + 8
-		width: Math.max(0, Math.min(230, root.width - 24))
-		height: 32 + 28 * hud.diplomacy.length
+		id: diplomacyPanel
+		objectName: "diplomacyPanel"
+		property int tributeRecipient: -1
+		anchors.right: objectivePanel.right
+		anchors.top: objectivePanel.bottom
+		anchors.topMargin: 8
+		width: Math.max(0, Math.min(300, root.width - 24))
+		height: Math.max(0, Math.min(diplomacyRows.implicitHeight + 16,
+		                             root.height - root.bottomHeight - y - 12))
+		z: 10
 		color: panelColor
 		border.color: accentColor
 		radius: 4
-		visible: hud.diplomacy.length > 0
-		Column {
+		visible: hud.diplomacyOpen && hud.diplomacy.length > 0 && height > 0
+		readonly property rect inputBounds: visible ? Qt.rect(x, y, width, height) : Qt.rect(0, 0, 0, 0)
+		onInputBoundsChanged: hud.setDiplomacyBounds(inputBounds)
+		onVisibleChanged: {
+			if (!visible) {
+				tributeRecipient = -1
+				diplomacyScroll.contentY = 0
+			}
+		}
+
+		Flickable {
+			id: diplomacyScroll
 			anchors.fill: parent
 			anchors.margins: 8
-			Text {
-				height: 20
-				text: qsTr("Diplomacy")
-				color: accentColor
-				font.bold: true
-			}
-			Repeater {
-				model: hud.diplomacy
-				delegate: Row {
-					id: relationRow
-					required property var modelData
-					height: 28
-					spacing: 3
-					Text {
-						width: 62
-						height: 22
-						text: modelData.name
-						elide: Text.ElideRight
-						color: textColor
-						verticalAlignment: Text.AlignVCenter
-					}
-					Repeater {
-						model: [qsTr("Ally"), qsTr("Neutral"), qsTr("Enemy")]
-						delegate: Rectangle {
-							required property string modelData
-							required property int index
-							width: 47
+			clip: true
+			contentWidth: width
+			contentHeight: diplomacyRows.implicitHeight
+			boundsBehavior: Flickable.StopAtBounds
+
+			Column {
+				id: diplomacyRows
+				width: diplomacyScroll.width
+				Text {
+					height: 20
+					text: qsTr("Your stance toward each player")
+					color: accentColor
+					font.bold: true
+				}
+				Repeater {
+					model: hud.diplomacy
+					delegate: Row {
+						id: relationRow
+						required property var modelData
+						width: diplomacyRows.width
+						height: 28
+						spacing: 3
+						Text {
+							width: Math.max(0, relationRow.width - 217)
 							height: 22
-							radius: 3
-							color: relationRow.modelData.stance === index + 1 ? "#81602d" : "#242d37"
-							Text {
-								anchors.centerIn: parent
-								text: parent.modelData
-								color: textColor
-								font.pixelSize: 11
+							text: modelData.name
+							elide: Text.ElideRight
+							color: textColor
+							verticalAlignment: Text.AlignVCenter
+						}
+						Repeater {
+							model: [qsTr("Ally"), qsTr("Neutral"), qsTr("Enemy")]
+							delegate: Rectangle {
+								required property string modelData
+								required property int index
+								width: 47
+								height: 22
+								radius: 3
+								color: relationRow.modelData.stance === index + 1 ? "#81602d" : "#242d37"
+								Text {
+									anchors.centerIn: parent
+									text: parent.modelData
+									color: textColor
+									font.pixelSize: 11
+								}
+								MouseArea {
+									anchors.fill: parent
+									enabled: !hud.localPlayerResigned && !relationRow.modelData.isGaia && !relationRow.modelData.eliminated
+									onClicked: hud.changeDiplomacy(relationRow.modelData.id, parent.index + 1)
+								}
 							}
-							MouseArea {
-								anchors.fill: parent
-								onClicked: hud.changeDiplomacy(relationRow.modelData.id, parent.index + 1)
-							}
+						}
+						CommandButton {
+							width: 64
+							height: 22
+							label: qsTr("Tribute")
+							active: diplomacyPanel.tributeRecipient === relationRow.modelData.id
+							enabled: hud.hasCompletedMarket && !hud.localPlayerResigned
+							         && !relationRow.modelData.isGaia && !relationRow.modelData.eliminated
+							onPressed: diplomacyPanel.tributeRecipient =
+								diplomacyPanel.tributeRecipient === relationRow.modelData.id ? -1 : relationRow.modelData.id
 						}
 					}
 				}
+				Text {
+					visible: tributeControls.visible
+					text: qsTr("Send 100 resources (tax: %1%)").arg(hud.tributeTaxPercent)
+					color: textColor
+				}
+				Row {
+					id: tributeControls
+					visible: diplomacyPanel.tributeRecipient >= 0
+					spacing: 3
+					Repeater {
+						model: [
+							{ resource: "food", label: qsTr("Food") },
+							{ resource: "wood", label: qsTr("Wood") },
+							{ resource: "gold", label: qsTr("Gold") },
+							{ resource: "stone", label: qsTr("Stone") }
+						]
+						delegate: CommandButton {
+							required property var modelData
+							width: Math.min(65, Math.max(0, (diplomacyRows.width - 9) / 4))
+							height: 26
+							label: modelData.label
+							enabled: hud.hasCompletedMarket && !hud.localPlayerResigned
+							onPressed: hud.sendTribute(diplomacyPanel.tributeRecipient, modelData.resource, 100)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	Rectangle {
+		anchors.centerIn: parent
+		width: 380
+		height: 185
+		z: 25
+		color: panelColor
+		border.color: accentColor
+		radius: 4
+		visible: (hud.missionIsDefeat || hud.localPlayerResigned) && !hud.missionIsVictory && !hud.defeatBannerDismissed
+		Column {
+			anchors.centerIn: parent
+			spacing: 14
+			Text {
+				anchors.horizontalCenter: parent.horizontalCenter
+				text: hud.localPlayerResigned ? qsTr("You resigned") : qsTr("Defeat")
+				color: accentColor
+				font.pixelSize: 22
+			}
+			CommandButton {
+				anchors.horizontalCenter: parent.horizontalCenter
+				width: 170
+				label: qsTr("Continue watching")
+				onPressed: hud.dismissDefeatBanner()
 			}
 		}
 	}
@@ -508,6 +613,66 @@ Item {
 	}
 
 	Rectangle {
+		anchors.left: bottomPanel.left
+		anchors.bottom: bottomPanel.top
+		anchors.margins: 8
+		width: commerceControls.width + 16
+		height: commerceControls.height + 16
+		visible: (hud.selectedMarketVisible || hud.selectedTransportCapacity > 0) && !hud.localPlayerResigned
+		color: panelColor
+		border.color: accentColor
+		radius: 4
+
+		Column {
+			id: commerceControls
+			anchors.centerIn: parent
+			spacing: 4
+			Text {
+				visible: hud.selectedMarketVisible
+				text: qsTr("Market · 100 per lot · %1% fee").arg(hud.marketFeePercent)
+				color: textColor
+			}
+			Repeater {
+				model: hud.selectedMarketVisible ? [
+					{ resource: "food", label: qsTr("Food"), buy: hud.marketBuyFood, sell: hud.marketSellFood },
+					{ resource: "wood", label: qsTr("Wood"), buy: hud.marketBuyWood, sell: hud.marketSellWood },
+					{ resource: "stone", label: qsTr("Stone"), buy: hud.marketBuyStone, sell: hud.marketSellStone }
+				] : []
+				delegate: Row {
+					id: commodityRow
+					required property var modelData
+					spacing: 4
+					Text {
+						width: 60
+						height: 26
+						verticalAlignment: Text.AlignVCenter
+						text: commodityRow.modelData.label
+						color: textColor
+					}
+					CommandButton {
+						height: 26
+						label: qsTr("Buy · %1").arg(commodityRow.modelData.buy)
+						onPressed: hud.marketExchange(commodityRow.modelData.resource, true, 1)
+					}
+					CommandButton {
+						height: 26
+						label: qsTr("Sell · %1").arg(commodityRow.modelData.sell)
+						onPressed: hud.marketExchange(commodityRow.modelData.resource, false, 1)
+					}
+				}
+			}
+			CommandButton {
+				visible: hud.selectedTransportCapacity > 0
+				enabled: hud.canUnloadTransport
+				width: 224
+				height: 26
+				label: qsTr("Unload passengers (%1/%2)").arg(hud.selectedTransportCount).arg(hud.selectedTransportCapacity)
+				onPressed: hud.requestUnloadTransport()
+			}
+		}
+	}
+
+	Rectangle {
 		id: bottomPanel
 		anchors.left: parent.left
 		anchors.right: parent.right
@@ -668,6 +833,16 @@ Item {
 					onActivated: (x, y) => hud.moveCamera(x, y)
 				}
 			}
+			Text {
+				anchors.horizontalCenter: mapFrame.horizontalCenter
+				anchors.top: mapFrame.bottom
+				anchors.topMargin: 3
+				visible: hud.discoveredIslands > 0
+				text: qsTr("Islands found: %1").arg(hud.discoveredIslands)
+				color: textColor
+				font.pixelSize: 10
+			}
+
 			Column {
 				anchors.left: mapFrame.right
 				anchors.right: parent.right
@@ -1212,6 +1387,7 @@ Item {
 					horizontalAlignment: Text.AlignHCenter
 					text: hud.menuPage === "saveload" ? qsTr("Save / Load Game")
 					      : hud.menuPage === "settings" ? qsTr("Game Settings")
+					      : hud.menuPage === "resign" ? qsTr("Resign?")
 					      : qsTr("Game Menu (Paused)")
 					color: accentColor
 					font.pixelSize: 20
@@ -1255,8 +1431,31 @@ Item {
 					CommandButton {
 						width: parent.width
 						height: 40
+						visible: !hud.localPlayerResigned && !hud.missionIsVictory && !hud.missionIsDefeat
+						label: qsTr("Resign")
+						onPressed: hud.setMenuPage("resign")
+					}
+					CommandButton {
+						width: parent.width
+						height: 40
 						label: qsTr("Quit Game")
 						onPressed: hud.quitGame()
+					}
+				}
+
+				Column {
+					width: parent.width
+					spacing: 10
+					visible: hud.menuPage === "resign"
+					CommandButton {
+						width: parent.width
+						label: qsTr("Confirm resignation")
+						onPressed: hud.resignGame()
+					}
+					CommandButton {
+						width: parent.width
+						label: qsTr("Back")
+						onPressed: hud.setMenuPage("main")
 					}
 				}
 

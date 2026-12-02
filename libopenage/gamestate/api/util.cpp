@@ -23,6 +23,14 @@ int64_t get_nyan_int_or_float(const nyan::Object &obj, const char *member) {
 }
 
 int64_t population_cost(const std::shared_ptr<nyan::View> &view, const std::string &subject) {
+	if (subject == "de2_base.data.game_entity.generic.fishing_ship.fishing_ship.FishingShip") {
+		try {
+			(void)view->get_object(subject);
+		}
+		catch (...) {
+			return 1;
+		}
+	}
 	int64_t population = 0;
 	for (const auto &entry : view->get_object(subject).get_set("GameEntity.abilities")) {
 		const auto ability = view->get_object(std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())->get_name());

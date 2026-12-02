@@ -23,6 +23,7 @@ struct VisibleEntity {
 struct VisibilitySnapshot {
 	size_t width = 0;
 	size_t height = 0;
+	size_t explored_tiles = 0;
 	std::vector<TileVisibility> tiles;
 	std::vector<VisibleEntity> entities;
 

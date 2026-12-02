@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <string>
+
 #include <nyan/nyan.h>
 
 #include "gamestate/component/api_component.h"
@@ -11,6 +13,16 @@
 
 
 namespace openage::gamestate::component {
+
+struct ProjectileSpec {
+	double speed = 7.0;
+	double arc = 0.15;
+	double accuracy = 85.0;
+	double dispersion = 0.33;
+	double min_range = 0.0;
+	double splash_radius = 0.0;
+	std::string sprite_path;
+};
 
 /**
  * Holds the Attack (ApplyDiscreteEffect) ability data plus the per-entity
@@ -56,6 +68,9 @@ public:
 	 * adjacent units can hit each other.
 	 */
 	double get_attack_range() const;
+	double get_min_range() const;
+	bool is_ranged_projectile() const;
+	ProjectileSpec get_projectile_spec() const;
 
 	/**
 	 * Damage per hit.
@@ -99,6 +114,7 @@ public:
 	uint64_t get_order_id() const { return this->order_id; }
 	bool is_convert() const { return this->get_ability().get_name().ends_with(".Convert"); }
 	uint64_t convert_rounds{0};
+	bool use_projectile_damage{true};
 
 	/**
 	 * Begin attacking \p target at \p now. Sets active, target, and the

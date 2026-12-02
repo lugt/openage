@@ -40,6 +40,7 @@
 #include <functional>
 #include <memory>
 #include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -108,23 +109,39 @@ public:
 		openage::gamestate::scenario::CellPosition start,
 		openage::gamestate::scenario::CellPosition target,
 		std::vector<openage::gamestate::scenario::CellPosition>
-		&waypoints_out, const StepAllowed &step_allowed = {});
+		&waypoints_out, const StepAllowed &step_allowed = {}) const;
+
+	/**
+	 * Check whether a cell is statically walkable for this mover's clearance.
+	 */
+	bool is_walkable(openage::gamestate::scenario::CellPosition c) const {
+		return this->walkable_for_mover(c);
+	}
+
+	/**
+	 * Check whether a continuous world position (x, y) is clear of terrain
+	 * and inflated static obstacles for this mover.
+	 */
+	bool is_position_clear(double x, double y) const;
+
+	/**
+	 * Check whether the straight segment from (x0, y0) to (x1, y1) is
+	 * collision-free against inflated static obstacles and unwalkable terrain.
+	 */
+	bool has_line_of_sight(double x0, double y0, double x1, double y1) const;
 
 private:
-	// Inflated static obstacles: pre-computed at construction.
-	struct Inflated {
-		openage::gamestate::component::FootprintBounds bounds;
-	};
-	std::vector<Inflated> inflated_;
+	// Inflated static obstacles indexed by 8x8 tile chunk so
+	// walkability queries check only nearby bounds instead of all obstacles.
+	std::unordered_map<uint64_t, std::vector<openage::gamestate::component::FootprintBounds>> chunks_;
 
 	const openage::gamestate::scenario::NavigationGrid *grid_;
 	MoverFootprint mover_;
+	bool has_static_obstacles_{false};
 
 	bool walkable_for_mover(openage::gamestate::scenario::CellPosition c) const;
-	bool diagonal_clear(openage::gamestate::scenario::CellPosition from,
-	                    openage::gamestate::scenario::CellPosition to) const;
-	int chebyshev(openage::gamestate::scenario::CellPosition a,
-	              openage::gamestate::scenario::CellPosition b) const;
+	int octile(openage::gamestate::scenario::CellPosition a,
+	           openage::gamestate::scenario::CellPosition b) const;
 };
 
 

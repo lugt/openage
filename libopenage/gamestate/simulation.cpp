@@ -36,6 +36,8 @@
 #include "scenario/trigger/original_scenario.h"
 
 import openage.gamestate.ai;
+import openage.gamestate.commerce;
+import openage.gamestate.naval;
 import openage.gamestate.wildlife;
 
 namespace openage::gamestate {
@@ -55,7 +57,15 @@ public:
 		const auto source = params.get("source", player_id_t{});
 		const auto target = params.get("target", player_id_t{});
 		const auto stance = params.get("stance", DiplomaticStance::Self);
-		if (game->set_stance(source, target, stance, true)) {
+		if (not game->get_players().contains(source)
+		    or not game->get_players().contains(target)
+		    or game->get_player(source)->is_eliminated()
+		    or game->get_player(target)->is_eliminated()
+		    or game->get_player(source)->is_gaia
+		    or game->get_player(target)->is_gaia) {
+			return;
+		}
+		if (game->set_stance(source, target, stance)) {
 			game->update_visibility(at);
 		}
 	}
@@ -309,7 +319,8 @@ void GameSimulation::configure_ai(const std::string &json) {
 		throw Error{ERR << "Configure computer players once, after initialization and before running"};
 	}
 	this->computer_players = ai::configure(json, this->event_loop, this->commander,
-	                                      this->game->get_state(), this->economy_handler);
+	                                       this->game->get_state(), this->economy_handler,
+	                                       this->trigger_runtime);
 }
 
 std::string GameSimulation::ai_snapshot(time::time_t at) const {
@@ -318,6 +329,10 @@ std::string GameSimulation::ai_snapshot(time::time_t at) const {
 
 std::string GameSimulation::ai_trace() const {
 	return ai::trace(this->computer_players);
+}
+
+std::string GameSimulation::ai_perf_report() const {
+	return ai::perf_report(this->computer_players);
 }
 
 void GameSimulation::run() {
@@ -350,11 +365,14 @@ void GameSimulation::run() {
 			continue;
 		}
 		last_sim_time = current_time;
-		this->event_loop->reach_time(current_time, this->game->get_state());
-		if (current_time >= next_snapshot_update) {
-			this->game->get_state()->update_visibility(current_time);
-			this->game->get_state()->update_player_economies(current_time);
-			next_snapshot_update = current_time + time::time_t::from_double(0.1);
+		{
+			const auto checkpoint_lock = this->event_loop->lock_for_checkpoint();
+			this->event_loop->reach_time(current_time, this->game->get_state());
+			if (current_time >= next_snapshot_update) {
+				this->game->get_state()->update_visibility(current_time);
+				this->game->get_state()->update_player_economies(current_time);
+				next_snapshot_update = current_time + time::time_t::from_double(0.1);
+			}
 		}
 
 		// P4.3: no per-tick objective work. Mission 1 victory is
@@ -487,6 +505,7 @@ void GameSimulation::init_event_handlers() {
 	this->event_loop->add_event_handler(std::make_shared<DiplomacyHandler>());
 	this->event_loop->add_event_handler(manager_handler);
 	this->event_loop->add_event_handler(attack_handler);
+	this->event_loop->add_event_handler(std::make_shared<gamestate::event::ProjectileImpactHandler>());
 	this->event_loop->add_event_handler(std::make_shared<gamestate::event::HealHandler>());
 	this->event_loop->add_event_handler(apply_discrete_effect_handler);
 	this->event_loop->add_event_handler(death_handler);
@@ -518,6 +537,27 @@ void GameSimulation::init_event_handlers() {
 	this->event_loop->add_event_handler(waypoint_handler);
 	this->event_loop->add_event_handler(movement_arrived_handler);
 	this->event_loop->add_event_handler(group_move_handler);
+	auto notify_trigger = [this](time::time_t at) {
+		if (this->trigger_runtime and this->trigger_runtime->original_scenario()) {
+			this->trigger_runtime->original_scenario()->changed(at);
+		}
+	};
+	this->event_loop->add_event_handler(std::make_shared<naval::TransportHandler>(this->entity_factory, notify_trigger));
+	this->event_loop->add_event_handler(std::make_shared<commerce::MarketExchangeHandler>(notify_trigger));
+	this->event_loop->add_event_handler(std::make_shared<commerce::TradeHandler>(notify_trigger));
+	this->event_loop->add_event_handler(std::make_shared<commerce::TributeHandler>(notify_trigger));
+	this->event_loop->add_event_handler(std::make_shared<commerce::ResignHandler>(
+		this->economy_handler,
+		[this](player_id_t pid, const std::string &reason, time::time_t at) {
+			if (this->trigger_runtime) {
+				if (pid == 0) {
+					this->trigger_runtime->mission_state().declare_defeat(reason);
+				}
+				if (auto original = this->trigger_runtime->original_scenario()) {
+					original->changed(at);
+				}
+			}
+		}));
 }
 
 void GameSimulation::wire_trigger_data(const std::string &mission_pack_dir) {
@@ -557,6 +597,10 @@ void GameSimulation::wire_trigger_data(const std::string &mission_pack_dir) {
 
     if (auto original = this->trigger_runtime->original_scenario()) original->initialize();
 
+	if (pack.source == "standard-game") {
+		this->trigger_runtime->mission_state().set_instruction(
+			"Destroy all opposing starting Town Centers and defend your own.");
+	}
 	if (pack.victory.kind == "resource-stockpile") {
 		this->trigger_runtime->add_objective("mission_02.stockpile");
 		this->trigger_runtime->mission_state().set_objective_state(
@@ -625,10 +669,10 @@ void GameSimulation::register_dynamic_occupancy_removal_observer() {
 				return;
 			}
 			auto occ = m->get_dynamic_occupancy();
-			if (not occ) {
-				return;
+			if (occ) {
+				occ->remove_entity(removed_id);
 			}
-			occ->remove_entity(removed_id);
+			m->remove_static_obstacle(removed_id);
 		});
 }
 

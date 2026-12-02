@@ -125,7 +125,7 @@ void simulation_demo_55(const util::Path &path) {
 	const auto saved_wood = player0->get_resource("de2_base.data.util.resource.types.Wood");
 	const auto saved_entities = state->get_game_entities().size();
 	const std::string snapshot = GameSaveManager::serialize(sim);
-	require(snapshot.rfind("OPENAGE_SAVE_V1|", 0) == 0, "serialize header missing");
+	require(dump_save(snapshot).starts_with("# [META]"), "save metadata missing");
 	player0->set_resource("de2_base.data.util.resource.types.Wood", 0);
 	std::string load_err;
 	require(GameSaveManager::deserialize(sim, snapshot, &load_err), "deserialize failed: " + load_err);

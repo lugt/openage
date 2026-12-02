@@ -12,8 +12,8 @@
 
 namespace openage::input::hud {
 
-Controller::Controller() :
-	drag_entity{nullptr} {}
+Controller::Controller(const std::shared_ptr<renderer::hud::HudRenderStage> &hud_renderer) :
+	hud_renderer{hud_renderer} {}
 
 bool Controller::process(const event_arguments &ev_args,
                          const std::shared_ptr<BindingContext> &ctx) {
@@ -27,53 +27,69 @@ bool Controller::process(const event_arguments &ev_args,
 	return true;
 }
 
-void Controller::set_drag_entity(const std::shared_ptr<renderer::hud::DragRenderEntity> &entity) {
-	this->drag_entity = entity;
+void Controller::start_selection(const coord::input &start) {
+	this->clear_preview();
+	this->selection_start = start;
+}
+
+void Controller::move_selection(const coord::input &current) {
+	if (not this->selection_start or not is_selection_drag(*this->selection_start, current)) {
+		this->clear_preview();
+		return;
+	}
+	if (not this->drag_entity) {
+		this->drag_entity = std::make_shared<renderer::hud::DragRenderEntity>(*this->selection_start);
+		if (this->hud_renderer) {
+			this->hud_renderer->add_drag_entity(this->drag_entity);
+		}
+	}
+	this->drag_entity->update(current);
+}
+
+void Controller::cancel_selection() {
+	this->selection_start.reset();
+	this->clear_preview();
+}
+
+void Controller::clear_preview() {
+	if (this->drag_entity and this->hud_renderer) {
+		this->hud_renderer->remove_drag_entity();
+	}
+	this->drag_entity.reset();
 }
 
 const std::shared_ptr<renderer::hud::DragRenderEntity> &Controller::get_drag_entity() const {
 	return this->drag_entity;
 }
 
-void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
-                    const std::shared_ptr<renderer::hud::HudRenderStage> &hud_renderer) {
-	binding_func_t drag_selection_init{[hud_renderer](const event_arguments &args,
-	                                                  const std::shared_ptr<Controller> controller) {
-		auto render_entity = std::make_shared<renderer::hud::DragRenderEntity>(args.mouse);
-		if (hud_renderer) {
-			hud_renderer->add_drag_entity(render_entity);
-		}
-		controller->set_drag_entity(render_entity);
+void setup_defaults(const std::shared_ptr<BindingContext> &ctx) {
+	binding_func_t drag_selection_init{[](const event_arguments &args,
+	                                       const std::shared_ptr<Controller> controller) {
+		controller->start_selection(args.mouse);
 	}};
 
 	binding_action drag_selection_init_action{drag_selection_init};
 
 	binding_func_t drag_selection_move{[](const event_arguments &args,
+	                                       const std::shared_ptr<Controller> controller) {
+		controller->move_selection(args.mouse);
+	}};
+	ctx->bind(event_class::MOUSE_MOVE, binding_action{drag_selection_move});
+
+	binding_func_t drag_selection_end{[](const event_arguments &args,
 	                                      const std::shared_ptr<Controller> controller) {
-		if (controller->get_drag_entity()) {
-			controller->get_drag_entity()->update(args.mouse);
+		if (args.e.cc.code == Qt::LeftButton and args.e.state == QEvent::MouseButtonRelease) {
+			controller->cancel_selection();
 		}
 	}};
-
-	binding_action drag_selection_move_action{drag_selection_move};
-	ctx->bind(event_class::MOUSE_MOVE, drag_selection_move_action);
-
-	binding_func_t drag_selection_end{[hud_renderer](const event_arguments & /* args */,
-	                                                 const std::shared_ptr<Controller> controller) {
-		if (hud_renderer) {
-			hud_renderer->remove_drag_entity();
-		}
-		controller->set_drag_entity(nullptr);
-	}};
-
-	binding_action drag_selection_end_action{drag_selection_end};
+	ctx->bind(event_class::MOUSE_BUTTON, binding_action{drag_selection_end});
 
 	auto bind_drag = [&](Qt::KeyboardModifiers modifiers) {
 		const auto mod = static_cast<modset_t>(modifiers);
 		ctx->bind({event_class::MOUSE_BUTTON, Qt::MouseButton::LeftButton, mod, QEvent::MouseButtonPress},
 		          drag_selection_init_action);
-		ctx->bind({event_class::MOUSE_BUTTON, Qt::MouseButton::LeftButton, mod, QEvent::MouseButtonRelease},
-		          drag_selection_end_action);
+		ctx->bind({event_class::MOUSE_BUTTON_DBL, Qt::MouseButton::LeftButton, mod, QEvent::MouseButtonDblClick},
+		          drag_selection_init_action);
 	};
 
 	for (auto modifiers : {Qt::KeyboardModifiers{},

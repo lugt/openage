@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "coord/phys.h"
 #include "error/error.h"
 #include "gamestate/component/base_component.h"
 #include "gamestate/component/types.h"
@@ -29,6 +30,7 @@ class RenderEntity;
 
 namespace gamestate {
 class GameEntityManager;
+class Player;
 
 namespace component {
 class Component;
@@ -79,11 +81,16 @@ public:
 	void set_death_animation(std::string path, time::time_t duration);
 	void set_corpse_animation(std::string path, time::time_t duration);
 	void render_death(const time::time_t &time);
+	bool render_felled(const time::time_t &time,
+	                   std::optional<coord::phys_angle_t> fall_angle = std::nullopt);
 	struct ResourceSpot {
 		nyan::fqon_t definition;
 		nyan::fqon_t resource;
 		int64_t remaining;
-		bool requires_hunting;
+		bool requires_hunting{false};
+		bool requires_felling{false};
+		bool felled{false};
+		int64_t gatherer_limit{0};
 	};
 	std::optional<ResourceSpot> resource_spot;
 	std::vector<nyan::fqon_t> drop_containers;
@@ -107,6 +114,38 @@ public:
 	bool unpacked = false;
 	/** Neutral predators may initiate combat without changing Gaia diplomacy. */
 	bool wildlife_predator = false;
+
+	/** Return the Move ability's path type, or an empty name for an immovable entity. */
+	nyan::fqon_t get_path_type();
+
+	/** Check whether this entity is a live water unit that can carry passengers. */
+	bool is_transport_ship();
+
+	/** Return the passenger limit after applying the owner's transport upgrades. */
+	int64_t effective_transport_capacity(const Player *owner) const;
+
+	std::vector<nyan::fqon_t> allowed_terrain_types;
+	std::vector<nyan::fqon_t> blacklisted_terrains;
+	bool is_fishing_ship = false;
+	bool is_ship = false;
+	int64_t transport_capacity = 0;
+	std::vector<entity_id_t> embarked_units;
+	std::optional<entity_id_t> embarked_in;
+	uint64_t transport_order = 0;
+	bool is_embarked() const { return this->embarked_in.has_value(); }
+
+	std::vector<nyan::fqon_t> trade_post_routes;
+	std::vector<nyan::fqon_t> trader_routes;
+	struct TradeState {
+		bool active = false;
+		uint64_t order = 0;
+		entity_id_t home_post = 0;
+		entity_id_t target_post = 0;
+		int64_t carried_gold = 0;
+		bool returning = false;
+	};
+	TradeState trade_state;
+	bool has_render_entity() const { return this->render_entity != nullptr; }
 
 	void add_damage_animation(double max_health_percent, std::string path);
 	void render_damage(const time::time_t &time, int64_t previous_hp, int64_t current_hp, int64_t max_hp);

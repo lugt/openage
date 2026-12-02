@@ -2,12 +2,16 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <iostream>
 #include <list>
+#include <utility>
+#include <vector>
 
 #include "curve/keyframe.h"
+#include "error/error.h"
 #include "time/time.h"
 #include "util/fixed_point.h"
 
@@ -271,6 +275,16 @@ public:
 	 */
 	void clear() {
 		this->container.erase(++this->begin(), this->end());
+	}
+
+	/** Replace the keyframes, preserving the order of values at equal times. */
+	void restore(container_t keyframes) {
+		if (keyframes.empty() or keyframes.front().time() != time::TIME_MIN
+		    or (keyframes.size() > 1 and keyframes[1].time() == time::TIME_MIN)
+		    or not std::ranges::is_sorted(keyframes, {}, &keyframe_t::time)) {
+			throw Error{MSG(err) << "Invalid curve keyframes in checkpoint"};
+		}
+		this->container = std::move(keyframes);
 	}
 
 	/**

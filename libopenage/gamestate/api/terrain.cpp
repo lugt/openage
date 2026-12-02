@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "gamestate/api/util.h"
 
@@ -34,6 +35,19 @@ const std::unordered_map<nyan::fqon_t, int> APITerrain::get_path_costs(const nya
 		result.emplace(key->get_name(), value->get());
 	}
 
+	return result;
+}
+
+std::unordered_set<nyan::fqon_t> APITerrain::get_terrain_types(const nyan::Object &terrain) {
+	std::unordered_set<nyan::fqon_t> result;
+	if (not terrain.has("Terrain.types")) {
+		return result;
+	}
+	for (const auto &entry : terrain.get_set("Terrain.types")) {
+		if (auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())) {
+			result.insert(ref->get_name());
+		}
+	}
 	return result;
 }
 

@@ -15,22 +15,72 @@ import signal
 import subprocess
 import sys
 import threading
+from copy import deepcopy
 from dataclasses import asdict, dataclass, fields
+from dataclasses import field as dataclass_field
 from datetime import datetime
 from pathlib import Path
+from secrets import randbelow
+from tempfile import TemporaryDirectory
 from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from openage.scenario import random_map  # noqa: E402 - direct launcher execution needs the source root
+
+STANDARD_GAME = "标准游戏"
 SETTINGS = ROOT / "logs/launcher/settings.json"
 CAMPAIGN_CATALOG = ROOT / "assets/converted/campaigns/catalog.json"
 BUILTIN_CATEGORY = "内置默认与 Wallace 教学"
 RUN = ROOT / "bin" / ("run.exe" if os.name == "nt" else "run")
 GAME_MODES = {
+    STANDARD_GAME: "standard",
     "项目默认": "engine",
     "Wallace 第 1 关 · Marching and Fighting": "marching",
     "Wallace 第 2 关 · Feeding the Army": "feeding",
     "Wallace 原版地形预览": "terrain",
     "当前已安装的 Wallace 场景": "installed",
+}
+AI_STRATEGIES = ("hd_reference", "hd_3_5_ai", "hd_3_6_ai")
+AI_DIFFICULTIES = {
+    "最简单": "easiest",
+    "简单": "easy",
+    "中等": "moderate",
+    "困难": "hard",
+    "最难": "hardest",
+    "极限": "extreme",
+}
+AI_SWITCHES = {
+    "economy": "经济与生产",
+    "construction": "建造",
+    "economy_buildings": "经济建筑规划",
+    "military_buildings": "军事建筑规划",
+    "research": "科技研究",
+    "scouting": "侦察",
+    "defense": "防守",
+    "attacks": "主动进攻",
+    "retreat": "撤退",
+    "trade": "市场与贸易",
+    "tribute": "主动进贡",
+    "resign": "自动投降",
+}
+AI_NUMBERS = {
+    "workers": ("村民目标", 0, 1000, 1),
+    "army": ("军队目标", 0, 1000, 1),
+    "actions_per_minute": ("每分钟下令", 1, 600, 1),
+    "actions_per_second": ("每秒下令", 1, 9, 1),
+    "reaction_ms": ("反应延迟 (ms)", 100, 60000, 50),
+    "seed": ("随机种子", 0, 2147483647, 1),
+    "max_orders": ("日志保留条数", 1, 100000, 100),
+}
+RESOURCE_LABELS = {"food": "食物", "wood": "木材", "gold": "黄金", "stone": "石料"}
+VICTORY_LABELS = {
+    "original-triggers": "原版关卡目标",
+    "objective-driven": "关卡目标",
+    "resource-stockpile": "资源收集",
+    "defeat-enemy": "消灭指定目标",
 }
 TEST_SUITES = (
     "综合测试:自动测试 + Wallace 无头回归",
@@ -68,6 +118,11 @@ class Options:
     mission_id: str = ""
     source_save: str = ""
     terrain_dir: str = ""
+    standard_template: str = next(iter(random_map.TEMPLATES))
+    standard_seed: str = "1"
+    standard_size: int = 96
+    standard_abundance: str = "标准"
+    standard_players: int = 2
     suite: str = TEST_SUITES[0]
     have_assets: bool = False
     update_golden: bool = False
@@ -84,6 +139,516 @@ class Options:
     no_sounds: bool = False
     no_graphics: bool = False
     export_api: bool = False
+    ai: dict[str, Any] = dataclass_field(default_factory=dict)
+
+
+@dataclass
+class AiScene:
+    """Selectable runtime slots and the selected map's authored rules."""
+
+    key: str
+    slots: dict[int, str]
+    instances: dict[int, dict[str, str]] = dataclass_field(default_factory=dict)
+    map_size: tuple[int, int] | None = None
+    victory: str = ""
+    fog: bool | None = None
+    allied_vision: bool | None = None
+    civilizations: dict[int, str] = dataclass_field(default_factory=dict)
+    starting_resources: dict[int, dict[str, int]] = dataclass_field(default_factory=dict)
+
+
+def game_choices(catalog: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Return launchable maps and missions for the setup selector."""
+    choices = {
+        label: {"game_mode": label, "campaign_category": BUILTIN_CATEGORY}
+        for label in GAME_MODES
+    }
+    categories = {item["id"]: item["title"] for item in catalog.get("categories", [])}
+    for campaign in catalog.get("campaigns", []):
+        category = categories.get(campaign["category"])
+        if not category:
+            continue
+        for mission in campaign.get("missions", []):
+            if mission.get("status") != "converted":
+                continue
+            label = f"{campaign['title']} · {mission['title']}"
+            if label in choices:
+                label += f" ({campaign['id']}/{mission['id']})"
+            choices[label] = {
+                "campaign_category": category,
+                "campaign_id": campaign["id"],
+                "mission_id": mission["id"],
+            }
+    return choices
+
+
+def map_dimensions(data: dict[str, Any]) -> tuple[int, int] | None:
+    """Read the width and height from a map header."""
+    width, height = data.get("width"), data.get("height")
+    return (width, height) if isinstance(width, int) and isinstance(height, int) else None
+
+
+def original_opening(scene: AiScene, player: int, source: dict[str, Any]) -> None:
+    """Use the original slot metadata that the runtime applies at startup."""
+    civilization = source.get("civilization")
+    if isinstance(civilization, str) and civilization:
+        scene.civilizations[player] = civilization.removesuffix("-CIV").replace("_", " ").title()
+    scene.starting_resources[player] = {
+        key: source[key] for key in RESOURCE_LABELS if type(source.get(key)) is int
+    }
+
+
+def ai_scene_key(options: Options) -> str:
+    """Use the selected mission identity, so slot assignments stay with their map."""
+    if options.campaign_category and options.campaign_category != BUILTIN_CATEGORY:
+        return f"campaign/{options.campaign_id}/{options.mission_id}"
+    return GAME_MODES.get(options.game_mode, "")
+
+
+def standard_settings(options: Options) -> tuple[int, int, str, int, str]:
+    """Resolve the selected Standard Game options for the map generator."""
+    try:
+        seed = int(options.standard_seed)
+    except ValueError as error:
+        raise ValueError("地图种子必须为整数。") from error
+    settings = (
+        seed, options.standard_size, options.standard_abundance, options.standard_players,
+        options.standard_template,
+    )
+    random_map.validate_settings(*settings)
+    return settings
+
+
+def default_ai_profile(scene: AiScene, player: int) -> dict[str, Any]:
+    opponent = scene.key == "standard" and player != 0
+    return {
+        "enabled": opponent,
+        "strategy": "hd_3_6_ai" if opponent else AI_STRATEGIES[0],
+        "difficulty": "moderate",
+    }
+
+
+def load_ai_scene(options: Options) -> AiScene:
+    """Read player slots from the mission pack or the matching Wallace source."""
+    key = ai_scene_key(options)
+    if key == "standard":
+        players = range(options.standard_players)
+        return AiScene(
+            key,
+            {i: f"玩家 {i + 1}" if i else "本机玩家" for i in players},
+            map_size=(options.standard_size, options.standard_size),
+            victory="摧毁所有对手的起始城镇中心",
+            fog=True,
+            allied_vision=False,
+            civilizations=dict.fromkeys(players, "通用文明"),
+            starting_resources=dict.fromkeys(players, random_map.STARTING_RESOURCES),
+        )
+    if key == "engine":
+        return AiScene(key, {0: "本机玩家"}, victory="自由测试")
+    if key == "terrain" or not key:
+        return AiScene(key, {})
+    installed = ROOT / "assets/converted/ww_mvp/campaign/william_wallace/scenario.json"
+    if key.startswith("campaign/"):
+        path = (
+            ROOT / "assets/converted/campaigns" / options.campaign_id / options.mission_id / "scenario.json"
+        )
+    else:
+        path = installed
+    scenario = json.loads(path.read_text(encoding="utf-8"))["ScenarioDefinition"] if path.is_file() else {}
+    original = scenario.get("original_scenario") or {}
+    if key == "installed" and scenario:
+        key = f"installed/{scenario.get('id', '')}/{scenario.get('source_file', '')}"
+    if key in ("marching", "feeding"):
+        mission = 1 if key == "marching" else 2
+        source_file = f"1_Wallace_{mission}.aoe2scenario"
+        if scenario.get("source_file") != source_file or original.get("mission") != mission:
+            source = ROOT / f"logs/wallace-original/mission-{mission}.json"
+            if not source.is_file():
+                return AiScene(key, {0: "Scots", 1: "English"} if mission == 1 else {0: "Scots"})
+            data = json.loads(source.read_text(encoding="utf-8"))
+            runtime_players = {1: 0, 2: 1}
+            present = {unit["player"] for unit in data["units"]}
+            slots = {
+                runtime_players.get(player["player_id"], player["player_id"]): player.get("tribe_name")
+                or f"玩家 {player['player_id']}"
+                for player in data["players"]
+                if player["player_id"] != 0
+                and (player["player_id"] == 1 or player["active"] or player["player_id"] in present)
+            }
+            instances: dict[int, dict[str, str]] = {}
+            for unit in data["units"]:
+                owner = unit["player"]
+                if owner:
+                    runtime = runtime_players.get(owner, owner)
+                    instances.setdefault(runtime, {})[f"object_{unit['reference_id']}"] = (
+                        f"单位类型 {unit['unit_const']}"
+                    )
+            result = AiScene(
+                key,
+                dict(sorted(slots.items())),
+                instances,
+                map_size=map_dimensions(data),
+                victory="original-triggers",
+                fog=True,
+            )
+            for source_player in data["players"]:
+                source_id = source_player["player_id"]
+                runtime = runtime_players.get(source_id, source_id)
+                if source_id and runtime in slots:
+                    original_opening(result, runtime, source_player)
+            return result
+    gaia = {player["runtime_id"] for player in original.get("players", []) if player["player_id"] == 0}
+    slots = {
+        item["PlayerDefinition.player_id"]: item["PlayerDefinition.name"]
+        for item in scenario.get("players", [])
+        if item["PlayerDefinition.player_id"] not in gaia and item["PlayerDefinition.name"].lower() != "gaia"
+    }
+    instances = {}
+    for placement in scenario.get("EntityPlacement", []):
+        owner = placement["PlayerId"]
+        if owner in slots:
+            definition = placement["entity_definition_fqon"].rsplit(".", 1)[-1]
+            instances.setdefault(owner, {})[placement["ScenarioObjectId"]] = definition
+    result = AiScene(
+        key,
+        dict(sorted(slots.items())),
+        instances,
+        map_size=map_dimensions(scenario.get("MapDefinition", {})),
+        victory=scenario.get("VictoryDefinition", {}).get("kind", ""),
+        fog=scenario.get("fog_of_war"),
+        allied_vision=scenario.get("share_allied_vision"),
+    )
+    for item in scenario.get("players", []):
+        player = item["PlayerDefinition.player_id"]
+        if player in slots:
+            result.starting_resources[player] = {
+                fqon.rsplit(".", 1)[-1].lower(): amount
+                for fqon, amount in item.get("PlayerDefinition.starting_resources", [])
+            }
+    for record in original.get("players", []):
+        if record["runtime_id"] in slots:
+            original_opening(result, record["runtime_id"], record)
+    return result
+
+
+def build_ai_config(options: Options) -> dict[str, Any] | None:
+    """Resolve launcher selections into the engine's AI JSON schema."""
+    key = ai_scene_key(options)
+    if not options.ai and key != "standard":
+        return None
+    scene = load_ai_scene(options) if key in ("installed", "standard") else None
+    selected = options.ai.get(scene.key if scene else key, {})
+    assignments = selected.get("players", {})
+    if scene and scene.key == "standard":
+        assignments = {
+            str(player): assignments.get(str(player), default_ai_profile(scene, player))
+            for player in scene.slots
+        }
+    active = {slot: profile for slot, profile in assignments.items() if profile.get("enabled")}
+    population = selected.get("population_limit")
+    if not active and population is None:
+        return None
+    scene = scene or load_ai_scene(options)
+    profiles = []
+    for slot, preferences in sorted(active.items(), key=lambda item: int(item[0])):
+        player = int(slot)
+        if player not in scene.slots:
+            raise ValueError(f"所选关卡没有玩家槽位 {player}。请检查 AI 设置。")
+        profile = {key: value for key, value in preferences.items() if key not in ("enabled", "mission_file")}
+        if (
+            profile.get("strategy") not in AI_STRATEGIES
+            or profile.get("difficulty") not in AI_DIFFICULTIES.values()
+        ):
+            raise ValueError(f"玩家 {player} 的 AI 策略或难度无效。")
+        unknown = set(profile.get("protected_instances", [])) - scene.instances.get(player, {}).keys()
+        if unknown:
+            raise ValueError(f"玩家 {player} 的保护单位已不在当前关卡 ({', '.join(sorted(unknown))})。")
+        if mission_file := preferences.get("mission_file"):
+            mission = json.loads(Path(mission_file).read_text(encoding="utf-8"))
+            if not isinstance(mission, dict) or not isinstance(mission.get("tasks"), list):
+                raise ValueError(f"AI 任务方案 {mission_file} 必须包含 tasks 列表。")
+            profile["mission"] = mission
+        profiles.append({"player": player, **profile})
+    config: dict[str, Any] = {"players": profiles}
+    if population is not None:
+        if not scene.slots or type(population) is not int or population < 1:
+            raise ValueError("请选择可用关卡并设置正整数人口上限。")
+        config["population_limit"] = population
+    return config
+
+
+def create_ai_panel(parent, selections: dict[str, Any], get_options: Callable[[], Options]):
+    """Edit the selected mission's computer players using Tk selection controls."""
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+
+    scene = AiScene("", {})
+    slots: dict[str, int] = {}
+    updating = False
+    slot = tk.StringVar()
+    status = tk.StringVar()
+    map_info = tk.StringVar()
+    rules = ttk.LabelFrame(parent, text="地图与规则", padding=6)
+    rules.pack(fill="x", pady=(0, 5))
+    ttk.Label(rules, textvariable=map_info, wraplength=790).pack(anchor="w")
+    ttk.Label(rules, text="战役的地图规则、文明和初始资源由选中的关卡决定。").pack(anchor="w", pady=(3, 0))
+    players = ttk.LabelFrame(parent, text="玩家设置", padding=6)
+    players.pack(fill="x")
+    setup = ttk.Frame(players)
+    setup.pack(fill="x")
+    ttk.Label(setup, text="玩家槽位").pack(side="left", padx=(0, 6))
+    slot_picker = ttk.Combobox(setup, state="readonly", textvariable=slot, width=27)
+    slot_picker.pack(side="left")
+    cap_override = tk.BooleanVar()
+    cap = tk.StringVar(value="200")
+    cap_toggle = ttk.Checkbutton(setup, text="自定义人口上限", variable=cap_override)
+    cap_toggle.pack(side="left", padx=(16, 4))
+    cap_widget = ttk.Spinbox(setup, from_=1, to=1000, textvariable=cap, width=6, state="readonly")
+    cap_widget.pack(side="left")
+    opening = tk.StringVar()
+    ttk.Label(players, textvariable=opening, wraplength=760).pack(fill="x", pady=(6, 2))
+    ttk.Label(players, textvariable=status, wraplength=760).pack(fill="x", pady=(2, 4))
+
+    editor = ttk.Frame(players)
+    editor.pack(fill="x")
+    enabled = tk.BooleanVar()
+    strategy = tk.StringVar(value=AI_STRATEGIES[0])
+    difficulty = tk.StringVar(value="中等")
+    basic = ttk.Frame(editor)
+    basic.pack(fill="x")
+    ttk.Checkbutton(basic, text="由 AI 控制此玩家", variable=enabled).pack(side="left")
+    ttk.Label(basic, text="策略").pack(side="left", padx=(14, 4))
+    strategy_picker = ttk.Combobox(
+        basic, state="readonly", textvariable=strategy, values=AI_STRATEGIES, width=17
+    )
+    strategy_picker.pack(side="left")
+    ttk.Label(basic, text="难度").pack(side="left", padx=(14, 4))
+    difficulty_picker = ttk.Combobox(
+        basic, state="readonly", textvariable=difficulty, values=list(AI_DIFFICULTIES), width=8
+    )
+    difficulty_picker.pack(side="left")
+
+    behaviors = ttk.LabelFrame(editor, text="行为开关", padding=6)
+    behaviors.pack(fill="x", pady=(7, 4))
+    switches = {}
+    switch_pickers = []
+    for index, (name, label) in enumerate(AI_SWITCHES.items()):
+        row, column = divmod(index, 4)
+        switches[name] = tk.StringVar(value="默认")
+        ttk.Label(behaviors, text=label).grid(row=row, column=column * 2, sticky="w", padx=(4, 2))
+        picker = ttk.Combobox(
+            behaviors, textvariable=switches[name], values=("默认", "开启", "关闭"), state="readonly", width=5
+        )
+        picker.grid(row=row, column=column * 2 + 1, sticky="w", padx=(0, 9), pady=2)
+        switch_pickers.append(picker)
+
+    targets = ttk.LabelFrame(editor, text="数值覆盖", padding=6)
+    targets.pack(fill="x", pady=(0, 4))
+    numbers = {}
+    for index, (name, (label, low, high, step)) in enumerate(AI_NUMBERS.items()):
+        row, column = divmod(index, 4)
+        override, value = tk.BooleanVar(), tk.StringVar(value=str(low))
+        toggle = ttk.Checkbutton(targets, text=label, variable=override)
+        toggle.grid(row=row * 2, column=column, sticky="w", padx=5)
+        widget = ttk.Spinbox(
+            targets, from_=low, to=high, increment=step, state="readonly", width=10, textvariable=value
+        )
+        widget.grid(row=row * 2 + 1, column=column, sticky="w", padx=6, pady=(0, 4))
+        numbers[name] = (override, value, toggle, widget)
+    ttk.Label(targets, text="取消勾选时使用策略和难度默认值。").grid(row=3, column=3, sticky="w")
+
+    mission_file = tk.StringVar()
+    protection: list[str] = []
+    campaign = ttk.Frame(editor)
+    campaign.pack(fill="x")
+
+    def choose_protection():
+        available = scene.instances.get(slots[slot.get()], {})
+        dialog = tk.Toplevel(parent)
+        dialog.title("选择保护单位")
+        dialog.transient(parent.winfo_toplevel())
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=10)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="选中的单位不会由 AI 下令。可多选。").pack(anchor="w")
+        holder = ttk.Frame(frame)
+        holder.pack(fill="both", expand=True, pady=5)
+        box = tk.Listbox(holder, selectmode="multiple", height=12, width=52, exportselection=False)
+        scrollbar = ttk.Scrollbar(holder, orient="vertical", command=box.yview)
+        box.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        box.pack(side="left", fill="both", expand=True)
+        lookup = list(available)
+        for index, name in enumerate(lookup):
+            box.insert("end", f"{available[name]}  ·  {name}")
+            if name in protection:
+                box.selection_set(index)
+
+        def accept():
+            protection[:] = [lookup[index] for index in box.curselection()]
+            update()
+            dialog.destroy()
+
+        ttk.Button(frame, text="确定", command=accept).pack(side="right")
+        ttk.Button(frame, text="取消", command=dialog.destroy).pack(side="right", padx=5)
+
+    def choose_mission():
+        path = filedialog.askopenfilename(parent=parent, filetypes=[("JSON 任务方案", "*.json")])
+        if path:
+            mission_file.set(path)
+
+    protection_button = ttk.Button(campaign, command=choose_protection)
+    protection_button.pack(side="left")
+    mission_button = ttk.Button(campaign, text="选择任务方案…", command=choose_mission)
+    mission_button.pack(side="left", padx=(6, 0))
+    clear_button = ttk.Button(campaign, text="清除方案", command=lambda: mission_file.set(""))
+    clear_button.pack(side="left", padx=6)
+    mission_name = ttk.Label(campaign, width=32)
+    mission_name.pack(side="left")
+
+    def update(*_args):
+        if updating or slot.get() not in slots:
+            return
+        player = slots[slot.get()]
+        selected = selections.setdefault(scene.key, {})
+        if cap_override.get():
+            selected["population_limit"] = int(cap.get())
+        else:
+            selected.pop("population_limit", None)
+        cap_widget.configure(state="readonly" if cap_override.get() else "disabled")
+        profile: dict[str, Any] = {
+            "enabled": enabled.get(),
+            "strategy": strategy.get(),
+            "difficulty": AI_DIFFICULTIES[difficulty.get()],
+        }
+        for name, variable in switches.items():
+            if variable.get() != "默认":
+                profile[name] = variable.get() == "开启"
+        for name, (override, value, toggle, widget) in numbers.items():
+            toggle.configure(state="normal" if enabled.get() else "disabled")
+            widget.configure(state="readonly" if enabled.get() and override.get() else "disabled")
+            if override.get():
+                profile[name] = int(value.get())
+        for widget in (strategy_picker, difficulty_picker, *switch_pickers):
+            widget.configure(state="readonly" if enabled.get() else "disabled")
+        if protection:
+            profile["protected_instances"] = protection.copy()
+        if mission_file.get():
+            profile["mission_file"] = mission_file.get()
+        protection_button.configure(
+            text=f"保护单位… ({len(protection)})",
+            state="normal" if enabled.get() and scene.instances.get(player) else "disabled",
+        )
+        mission_button.configure(state="normal" if enabled.get() and scene.key != "engine" else "disabled")
+        clear_button.configure(state="normal" if enabled.get() and mission_file.get() else "disabled")
+        mission_name.configure(text=Path(mission_file.get()).name if mission_file.get() else "无任务方案")
+        selected.setdefault("players", {})[str(player)] = profile
+        count = sum(
+            selected["players"].get(str(pid), default_ai_profile(scene, pid))["enabled"]
+            for pid in scene.slots
+        )
+        status.set(f"已启用 {count} 个 AI。本机槽位启用后也会收到 AI 指令。")
+
+    def show_player(*_args):
+        nonlocal updating
+        if slot.get() not in slots:
+            return
+        updating = True
+        selected = selections.get(scene.key, {})
+        player_id = slots[slot.get()]
+        player = selected.get("players", {}).get(str(player_id), default_ai_profile(scene, player_id))
+        balances = scene.starting_resources.get(player_id, {})
+        resources = "  ".join(
+            f"{label} {balances[name]:,}" if name in balances else f"{label} —"
+            for name, label in RESOURCE_LABELS.items()
+        )
+        opening.set(f"文明  {scene.civilizations.get(player_id, '关卡未提供')}    |    初始资源  {resources}")
+        enabled.set(player.get("enabled", False))
+        strategy.set(player.get("strategy", AI_STRATEGIES[0]))
+        difficulty.set(
+            next(
+                label for label, key in AI_DIFFICULTIES.items() if key == player.get("difficulty", "moderate")
+            )
+        )
+        population = selected.get("population_limit")
+        cap_override.set(population is not None)
+        cap.set(str(population if population is not None else 200))
+        for name, variable in switches.items():
+            variable.set(("开启" if player[name] else "关闭") if name in player else "默认")
+        for name, (override, value, _, _) in numbers.items():
+            suggested = {
+                "workers": 20,
+                "army": 12,
+                "actions_per_minute": 48,
+                "actions_per_second": 2,
+                "reaction_ms": 1200,
+                "seed": 1,
+                "max_orders": 10000,
+            }[name]
+            override.set(name in player)
+            value.set(str(player.get(name, suggested)))
+        mission_file.set(player.get("mission_file", ""))
+        protection[:] = player.get("protected_instances", [])
+        updating = False
+        update()
+
+    def refresh():
+        nonlocal scene, slots
+        try:
+            current = load_ai_scene(get_options())
+        except (KeyError, OSError, ValueError, tk.TclError) as error:
+            editor.pack_forget()
+            slot_picker.configure(values=(), state="disabled")
+            cap_toggle.configure(state="disabled")
+            cap_widget.configure(state="disabled")
+            opening.set("")
+            map_info.set("关卡规则暂不可用")
+            status.set(f"无法读取关卡的 AI 槽位 ({error})")
+            return
+        previous = slot.get() if scene.key == current.key else ""
+        scene = current
+        size = f"{scene.map_size[0]} x {scene.map_size[1]}" if scene.map_size else "—"
+        victory = VICTORY_LABELS.get(scene.victory, scene.victory) or "—"
+        visible = {True: "开启", False: "关闭", None: "—"}
+        map_info.set(
+            f"地图尺寸  {size}    |    战争迷雾  {visible[scene.fog]}    |    "
+            f"盟友视野  {visible[scene.allied_vision]}    |    胜利条件  {victory}"
+        )
+        slots = {
+            f"{player} · {name}" + (" (本机)" if player == 0 and scene.key != "engine" else ""): player
+            for player, name in scene.slots.items()
+        }
+        slot_picker.configure(values=list(slots), state="readonly" if slots else "disabled")
+        cap_toggle.configure(state="normal" if slots else "disabled")
+        if not slots:
+            editor.pack_forget()
+            slot.set("")
+            opening.set("")
+            cap_widget.configure(state="disabled")
+            status.set("当前选择没有可配置的玩家槽位。请选择已转换的关卡。")
+            return
+        editor.pack(fill="x")
+        slot.set(
+            previous
+            if previous in slots
+            else next((label for label, player in slots.items() if player != 0), next(iter(slots)))
+        )
+        show_player()
+
+    slot_picker.bind("<<ComboboxSelected>>", show_player)
+    for variable in (
+        enabled,
+        strategy,
+        difficulty,
+        cap_override,
+        cap,
+        mission_file,
+        *switches.values(),
+        *(value for override, value, _, _ in numbers.values()),
+        *(override for override, _, _, _ in numbers.values()),
+    ):
+        variable.trace_add("write", update)
+    return refresh
 
 
 def load_campaign_catalog(path: Path = CAMPAIGN_CATALOG) -> dict[str, Any]:
@@ -110,6 +675,33 @@ def load_options(path: Path) -> Options:
     for name, value in data.items():
         if type(value) is not type(defaults[name]):
             raise ValueError(f"设置字段类型错误: {name}")
+    for scene in data.get("ai", {}).values():
+        if not isinstance(scene, dict) or not isinstance(scene.get("players", {}), dict):
+            raise ValueError("AI 设置必须按关卡和玩家保存。")
+        population = scene.get("population_limit", 200)
+        if type(population) is not int or not 1 <= population <= 1000:
+            raise ValueError("AI 设置的人口上限必须在 1-1000 之间。")
+        for player, profile in scene.get("players", {}).items():
+            if (
+                not player.isdecimal()
+                or not isinstance(profile, dict)
+                or type(profile.get("enabled")) is not bool
+                or profile.get("strategy") not in AI_STRATEGIES
+                or profile.get("difficulty") not in AI_DIFFICULTIES.values()
+            ):
+                raise ValueError(f"玩家 {player} 的 AI 设置无效。")
+            for name, (_, low, high, _) in AI_NUMBERS.items():
+                if name in profile and (type(profile[name]) is not int or not low <= profile[name] <= high):
+                    raise ValueError(f"玩家 {player} 的 {name} 设置超出范围。")
+            if any(name in profile and type(profile[name]) is not bool for name in AI_SWITCHES):
+                raise ValueError(f"玩家 {player} 的 AI 行为开关无效。")
+            protected = profile.get("protected_instances", [])
+            if (
+                not isinstance(protected, list)
+                or not all(isinstance(item, str) for item in protected)
+                or not isinstance(profile.get("mission_file", ""), str)
+            ):
+                raise ValueError(f"玩家 {player} 的保护单位或任务方案设置无效。")
     return Options(**data)
 
 
@@ -118,11 +710,15 @@ def command_text(command: list[str]) -> str:
     return subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
 
 
-def build_plan(options: Options, task: str) -> list[list[str]]:
+def build_plan(
+    options: Options, task: str, ai_config_path: Path | None = None, standard_assets: Path | None = None,
+) -> list[list[str]]:
     """Resolve a launch into explicit commands; raise on incompatible settings."""
     executable = str(Path(options.executable).expanduser().resolve())
     common = ["--verbose"] if options.verbose else []
-    for flag, path in (("--asset-dir", options.asset_dir), ("--cfg-dir", options.cfg_dir)):
+    standard_game = task == "game" and ai_scene_key(options) == "standard"
+    asset_dir = str(standard_assets or "<标准游戏临时资源>") if standard_game else options.asset_dir
+    for flag, path in (("--asset-dir", asset_dir), ("--cfg-dir", options.cfg_dir)):
         if path:
             common.extend((flag, str(Path(path).expanduser().resolve())))
     plan = []
@@ -154,8 +750,12 @@ def build_plan(options: Options, task: str) -> list[list[str]]:
         ):
             if enabled:
                 game_args.append(flag)
-        if options.modpacks.strip():
+        if standard_game:
+            game_args.extend(("--modpacks", *dict.fromkeys(("de2_base", *options.modpacks.split()))))
+        elif options.modpacks.strip():
             game_args.extend(("--modpacks", *options.modpacks.split()))
+        if ai_config_path is not None:
+            game_args.extend(("--ai-config", str(ai_config_path)))
         if options.campaign_category and options.campaign_category != BUILTIN_CATEGORY:
             if options.headless:
                 raise ValueError("战役启动需要窗口;无头回归请使用测试页。")
@@ -179,7 +779,13 @@ def build_plan(options: Options, task: str) -> list[list[str]]:
                 ]
             )
             return plan
-        if mode == "engine":
+        if standard_game:
+            standard_settings(options)
+            plan.append([
+                executable, "main", "--no-convert", "--no-prompts", *game_args,
+                "--scenario", "--scenario-fqon", random_map.SCENARIO_FQON, "--player-setup-fqon", "",
+            ])
+        elif mode == "engine":
             plan.append([executable, "main", "--no-convert", "--no-prompts", *game_args])
         else:
             if options.headless:
@@ -450,6 +1056,8 @@ def create_window(settings_path: Path = SETTINGS):
     variables: dict[str, tk.Variable] = {}
     for field in fields(Options):
         value = getattr(options, field.name)
+        if field.name == "ai":
+            continue
         variables[field.name] = (
             tk.BooleanVar(value=value) if isinstance(value, bool) else tk.StringVar(value=str(value))
         )
@@ -479,7 +1087,7 @@ def create_window(settings_path: Path = SETTINGS):
         except OSError:
             return None
 
-    def scrollable_frame(parent, bg=BG):
+    def scrollable_frame(parent, bg=BG, *, bind_wheel=True):
         container = tk.Frame(parent, bg=bg)
         container.columnconfigure(0, weight=1)
         container.rowconfigure(0, weight=1)
@@ -497,8 +1105,9 @@ def create_window(settings_path: Path = SETTINGS):
             delta = -1 * (event.delta // 120) if abs(event.delta) >= 120 else (-1 if event.delta > 0 else 1)
             canvas.yview_scroll(delta, "units")
 
-        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_wheel))
-        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        if bind_wheel:
+            canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_wheel))
+            canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
         return container, canvas, inner
 
     # ---- Top Header Bar ----
@@ -618,13 +1227,22 @@ def create_window(settings_path: Path = SETTINGS):
     adv_win.withdraw()
     adv_win.protocol("WM_DELETE_WINDOW", adv_win.withdraw)
     adv_win.columnconfigure(0, weight=1)
-    adv_win.rowconfigure(1, weight=1)
+    adv_win.rowconfigure(0, weight=1)
+    advanced_split = ttk.Panedwindow(adv_win, orient="vertical")
+    advanced_split.grid(row=0, column=0, sticky="nsew", padx=12, pady=(10, 4))
+    split_initialized = False
 
     def show_advanced(tab_index: int | None = None):
+        nonlocal split_initialized
         if tab_index is not None:
             adv_tabs.select(tab_index)
         adv_win.deiconify()
         adv_win.lift()
+        if not split_initialized:
+            adv_win.update_idletasks()
+            advanced_split.sashpos(0, advanced_split.winfo_height() * 2 // 5)
+            split_initialized = True
+        refresh_game_setup()
 
     def entry(parent, row, label, key, browse=None):
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=6, pady=3)
@@ -656,15 +1274,169 @@ def create_window(settings_path: Path = SETTINGS):
         widget.grid(row=row, column=1, columnspan=2, sticky="ew", padx=6, pady=3)
         return widget
 
-    adv_tabs = ttk.Notebook(adv_win)
-    adv_tabs.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+    adv_tabs = ttk.Notebook(advanced_split, height=300)
+    advanced_split.add(adv_tabs, weight=0)
     adv_pages = []
-    for name in ("运行与窗口设置", "测试套件", "资源转换 (Converter)"):
+    for name in ("运行与窗口设置", "测试套件", "资源转换 (Converter)", "建立游戏", "存档查看"):
         page = ttk.Frame(adv_tabs, padding=10)
         page.columnconfigure(1, weight=1)
         adv_tabs.add(page, text=name)
         adv_pages.append(page)
-    page_runtime, page_tests, page_converter = adv_pages
+    page_runtime, page_tests, page_converter, page_setup, page_save = adv_pages
+
+    setup_scroll, setup_canvas, setup_body = scrollable_frame(
+        page_setup, bg=ttk.Style(adv_win).lookup("TFrame", "background"), bind_wheel=False,
+    )
+    setup_scroll.pack(fill="both", expand=True)
+
+    def scroll_setup(event):
+        if adv_tabs.select() != str(page_setup):
+            return None
+        widget = event.widget
+        while widget is not None and widget is not setup_canvas:
+            if isinstance(widget, (tk.Listbox, tk.Text)):
+                return None
+            widget = widget.master
+        if widget is not setup_canvas:
+            return None
+        if event.num in (4, 5):
+            amount = -1 if event.num == 4 else 1
+        elif event.delta:
+            amount = -(int(event.delta / 120) or (1 if event.delta > 0 else -1))
+        else:
+            return None
+        setup_canvas.yview_scroll(amount, "units")
+        return "break"
+
+    for event_name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        adv_win.bind(event_name, scroll_setup, add="+")
+
+    save_path = tk.StringVar()
+
+    def choose_save():
+        path = filedialog.askopenfilename(parent=adv_win, filetypes=[("openage 存档", "*.oasave")])
+        if path:
+            save_path.set(path)
+
+    def inspect_save(export: bool = False):
+        if running:
+            return
+        if not save_path.get().strip():
+            choose_save()
+        if not save_path.get().strip():
+            return
+        source = Path(save_path.get()).expanduser().resolve()
+        executable = Path(variables["executable"].get()).expanduser().resolve()
+        command = [str(executable), "dump-save", str(source)]
+        if export:
+            path = filedialog.asksaveasfilename(
+                parent=adv_win, defaultextension=".txt", filetypes=[("文本文件", "*.txt")],
+                initialfile=source.with_suffix(".txt").name,
+            )
+            if not path:
+                return
+            command.extend(("--output", path))
+        launch_custom([command])
+
+    ttk.Label(page_save, text="存档文件").grid(row=0, column=0, sticky="w", padx=6)
+    ttk.Entry(page_save, textvariable=save_path).grid(row=0, column=1, sticky="ew", padx=6)
+    ttk.Button(page_save, text="浏览…", command=choose_save).grid(row=0, column=2, padx=6)
+    ttk.Button(page_save, text="打印到日志", command=inspect_save).grid(row=1, column=1, sticky="w", padx=6, pady=6)
+    ttk.Button(page_save, text="导出文本…", command=lambda: inspect_save(True)).grid(row=1, column=2, padx=6, pady=6)
+
+    def ai_selection():
+        return Options(
+            **{
+                key: variables[key].get()
+                for key in ("game_mode", "campaign_category", "campaign_id", "mission_id")
+            },
+            standard_size=int(variables["standard_size"].get()),
+            standard_players=int(variables["standard_players"].get()),
+        )
+
+    map_choices: dict[str, dict[str, str]] = {}
+    setup_actions = ttk.Frame(setup_body)
+    setup_actions.pack(fill="x", pady=(0, 6))
+    ttk.Label(setup_actions, text="游戏 / 关卡").pack(side="left", padx=(0, 6))
+    map_picker = ttk.Combobox(setup_actions, state="readonly", width=50)
+    map_picker.pack(side="left", fill="x", expand=True)
+    setup_play_btn = ttk.Button(setup_actions, text="开始游戏", command=lambda: launch("game"))
+    setup_play_btn.pack(side="right", padx=(8, 0))
+
+    map_settings = ttk.LabelFrame(setup_body, text="随机地图", padding=(8, 5))
+    for column, (label, key, values) in enumerate((
+        ("模板", "standard_template", tuple(random_map.TEMPLATES)),
+        ("地图边长", "standard_size", random_map.SIZES),
+        ("地图资源", "standard_abundance", tuple(random_map.ABUNDANCE)),
+        ("玩家数", "standard_players", random_map.PLAYER_COUNTS),
+    )):
+        ttk.Label(map_settings, text=label).grid(row=0, column=column, sticky="w", padx=4)
+        picker = ttk.Combobox(
+            map_settings, state="readonly", width=12 if column == 0 else 7,
+            textvariable=variables[key], values=values,
+        )
+        picker.grid(row=1, column=column, sticky="ew", padx=4)
+    seed = variables["standard_seed"]
+    ttk.Label(map_settings, text="种子").grid(row=0, column=4, sticky="w", padx=4)
+    ttk.Entry(map_settings, width=12, textvariable=seed).grid(row=1, column=4, padx=4)
+    ttk.Button(
+        map_settings, text="随机种子", command=lambda: seed.set(str(randbelow(random_map.MAX_SEED + 1))),
+    ).grid(row=1, column=5, padx=4)
+
+    def apply_game_selection(selection: dict[str, str]):
+        if search_var.get():
+            search_var.set("")
+        for key, value in selection.items():
+            variables[key].set(value)
+        render_categories()
+        render_campaigns()
+
+    def open_standard_game():
+        apply_game_selection({"game_mode": STANDARD_GAME, "campaign_category": BUILTIN_CATEGORY})
+        adv_tabs.select(page_setup)
+        show_advanced()
+
+    def select_map(_event):
+        apply_game_selection(map_choices[map_picker.get()])
+
+    map_picker.bind("<<ComboboxSelected>>", select_map)
+    refresh_ai = create_ai_panel(setup_body, options.ai, ai_selection)
+
+    def refresh_game_setup(*_args):
+        nonlocal map_choices, setup_refresh
+        setup_refresh = None
+        if adv_tabs.select() != str(page_setup) or adv_win.state() == "withdrawn":
+            return
+        map_choices = game_choices(catalog_data)
+        map_picker.configure(values=list(map_choices))
+        selected = next(
+            (
+                label
+                for label, choice in map_choices.items()
+                if all(variables[key].get() == value for key, value in choice.items())
+            ),
+            "",
+        )
+        map_picker.set(selected)
+        if ai_scene_key(ai_selection()) == "standard":
+            map_settings.pack(fill="x", pady=(0, 6), after=setup_actions)
+        else:
+            map_settings.pack_forget()
+        refresh_ai()
+
+    adv_tabs.bind("<<NotebookTabChanged>>", refresh_game_setup)
+    setup_refresh = None
+
+    def schedule_setup_refresh(*_args):
+        nonlocal setup_refresh
+        if setup_refresh is not None:
+            window.after_cancel(setup_refresh)
+        setup_refresh = window.after_idle(refresh_game_setup)
+
+    for key in (
+        "game_mode", "campaign_category", "campaign_id", "mission_id", "standard_size", "standard_players",
+    ):
+        variables[key].trace_add("write", schedule_setup_refresh)
 
     # Tab 1: Runtime & Window Settings
     entry(page_runtime, 0, "运行程序", "executable", "file")
@@ -748,8 +1520,8 @@ def create_window(settings_path: Path = SETTINGS):
     camp_conv_btn.pack(side="left", padx=4)
 
     # Advanced Logs & Actions
-    log_frame = ttk.LabelFrame(adv_win, text="运行日志与命令输出", padding=6)
-    log_frame.grid(row=1, column=0, sticky="nsew", padx=12, pady=4)
+    log_frame = ttk.LabelFrame(advanced_split, text="运行日志与命令输出", padding=6)
+    advanced_split.add(log_frame, weight=1)
     log_frame.columnconfigure(0, weight=1)
     log_frame.rowconfigure(0, weight=1)
     output = ScrolledText(log_frame, height=14, wrap="word", state="disabled", font="TkFixedFont")
@@ -758,7 +1530,7 @@ def create_window(settings_path: Path = SETTINGS):
     input_text.grid(row=1, column=0, sticky="ew", pady=(6, 0))
 
     adv_actions = ttk.Frame(adv_win, padding=(12, 6))
-    adv_actions.grid(row=2, column=0, sticky="ew")
+    adv_actions.grid(row=1, column=0, sticky="ew")
 
     # ---- Catalog State & Graphical Rendering ----
     catalog_data: dict[str, Any] = load_campaign_catalog()
@@ -832,7 +1604,7 @@ def create_window(settings_path: Path = SETTINGS):
                 t_lbl.pack(fill="x")
                 s_lbl = tk.Label(
                     card,
-                    text=f"模式标识: {mode_id}",
+                    text="配置随机地图和 AI 对手" if label == STANDARD_GAME else f"模式标识: {mode_id}",
                     bg=card["bg"],
                     fg=MUTED,
                     font=("TkDefaultFont", 9),
@@ -845,9 +1617,16 @@ def create_window(settings_path: Path = SETTINGS):
                     render_missions()
                     update_summary()
 
+                def activate_builtin(_event, m_label=label):
+                    if m_label == STANDARD_GAME:
+                        open_standard_game()
+                    else:
+                        pick_builtin(m_label=m_label)
+                        launch("game")
+
                 for w in (card, t_lbl, s_lbl):
                     w.bind("<Button-1>", pick_builtin)
-                    w.bind("<Double-Button-1>", lambda _e, m_label=label: (pick_builtin(m_label=m_label), launch("game")))
+                    w.bind("<Double-Button-1>", activate_builtin)
             update_summary()
             return
 
@@ -1133,6 +1912,7 @@ def create_window(settings_path: Path = SETTINGS):
             variables["campaign_category"].set(BUILTIN_CATEGORY)
         render_categories()
         render_campaigns()
+        schedule_setup_refresh()
 
     search_var.trace_add("write", lambda *_args: render_campaigns())
 
@@ -1147,20 +1927,26 @@ def create_window(settings_path: Path = SETTINGS):
         output.configure(state="disabled")
 
     def current_options():
-        values: dict[str, Any] = {}
+        values: dict[str, Any] = {"ai": deepcopy(options.ai)}
         for field in fields(Options):
+            if field.name == "ai":
+                continue
             value = variables[field.name].get()
-            if isinstance(getattr(Options(), field.name), int) and not isinstance(value, bool):
+            if isinstance(getattr(options, field.name), int) and not isinstance(value, bool):
                 value = int(value)
             values[field.name] = value
         return Options(**values)
 
     def preview():
         try:
-            plan = build_plan(current_options(), "game")
+            selected = current_options()
+            config = build_ai_config(selected)
+            plan = build_plan(selected, "game", Path("AI-临时配置.json") if config is not None else None)
             append("\n命令预览(未执行):\n" + "\n".join(command_text(cmd) for cmd in plan) + "\n")
+            if config is not None:
+                append(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
             show_advanced(0)
-        except (ValueError, tk.TclError) as error:
+        except (ValueError, OSError, KeyError, tk.TclError) as error:
             messagebox.showerror("参数无效", str(error), parent=window)
 
     def save():
@@ -1177,7 +1963,11 @@ def create_window(settings_path: Path = SETTINGS):
     def publish(process):
         events.put(("process", process))
 
-    def launch_custom(plan: list[list[str]], refresh_after: bool = False):
+    def launch_custom(
+        plan: list[list[str]],
+        refresh_after: bool = False,
+        game_launch: tuple[Options, dict[str, Any] | None] | None = None,
+    ):
         nonlocal running, log_path
         if running:
             return
@@ -1191,6 +1981,7 @@ def create_window(settings_path: Path = SETTINGS):
         stop.clear()
         running = True
         play_btn.configure(state="disabled")
+        setup_play_btn.configure(state="disabled")
         stop_btn.configure(state="normal")
         build_btn.state(["disabled"])
         test_run_btn.state(["disabled"])
@@ -1209,8 +2000,36 @@ def create_window(settings_path: Path = SETTINGS):
                         log.flush()
                         events.put(("text", text))
 
-                    code = run_plan(plan, emit, stop, publish)
-            except (OSError, ValueError) as error:
+                    if game_launch is None:
+                        code = run_plan(plan, emit, stop, publish)
+                    else:
+                        selected, config = game_launch
+                        with TemporaryDirectory(prefix="openage-launcher-") as directory:
+                            work = Path(directory)
+                            config_path = None
+                            if config is not None:
+                                config_path = work / "ai.json"
+                                config_path.write_text(
+                                    json.dumps(config, ensure_ascii=False), encoding="utf-8",
+                                )
+                            standard_assets = None
+                            if ai_scene_key(selected) == "standard":
+                                standard_assets = work / "assets"
+                                base = (
+                                    Path(selected.asset_dir).expanduser().resolve()
+                                    if selected.asset_dir
+                                    else ROOT / "assets"
+                                )
+                                seed, size, abundance, players, template = standard_settings(selected)
+                                emit(
+                                    f"标准游戏 · {template} · {size} x {size} · {players} 人"
+                                    f" · {abundance} · 种子 {seed}\n"
+                                )
+                                scenario = random_map.generate_map(seed, size, abundance, players, template)
+                                random_map.prepare_assets(base, standard_assets, scenario)
+                            resolved = build_plan(selected, "game", config_path, standard_assets)
+                            code = run_plan(resolved, emit, stop, publish)
+            except (OSError, ValueError, KeyError) as error:
                 events.put(("text", f"\n启动失败:{error}\n"))
             finally:
                 events.put(("done", (code, refresh_after)))
@@ -1219,11 +2038,14 @@ def create_window(settings_path: Path = SETTINGS):
 
     def launch(task="game"):
         try:
-            plan = build_plan(current_options(), task)
-        except (ValueError, tk.TclError) as error:
+            selected = current_options()
+            plan = build_plan(selected, task)
+            config = build_ai_config(selected) if task == "game" else None
+        except (ValueError, OSError, KeyError, tk.TclError) as error:
             messagebox.showerror("无法启动", str(error), parent=window)
             return
-        launch_custom(plan, refresh_after=False)
+        needs_preparation = task == "game" and (config is not None or ai_scene_key(selected) == "standard")
+        launch_custom(plan, game_launch=(selected, config) if needs_preparation else None)
 
     def request_stop():
         stop.set()
@@ -1279,6 +2101,7 @@ def create_window(settings_path: Path = SETTINGS):
                 running = False
                 active = None
                 play_btn.configure(state="normal")
+                setup_play_btn.configure(state="normal")
                 stop_btn.configure(state="disabled")
                 build_btn.state(["!disabled"])
                 test_run_btn.state(["!disabled"])
@@ -1303,6 +2126,19 @@ def create_window(settings_path: Path = SETTINGS):
             request_stop()
 
     # Wire remaining buttons
+    tk.Button(
+        header_btns,
+        text="新建标准游戏",
+        command=open_standard_game,
+        bg=CARD,
+        fg=GOLD,
+        activebackground=CARD_SELECTED,
+        activeforeground=GOLD,
+        bd=0,
+        padx=12,
+        pady=5,
+        cursor="hand2",
+    ).pack(side="left", padx=(0, 8))
     tk.Button(
         header_btns,
         text="🔄 刷新战役",

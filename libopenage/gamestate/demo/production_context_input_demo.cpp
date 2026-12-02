@@ -210,8 +210,7 @@ void simulation_demo_51(const util::Path &path) {
 	}
 	log::log(MSG(info) << "demo 51: pin 3 PASS (friendly RMB -> no command)");
 
-	// Pin 4: a plain left-click is a zero-area drag. It must still select the
-	// entity under the pointer through the real press/release bindings.
+	// Pin 4: a plain left click selects the entity under the pointer.
 	controller->set_selected({});
 	input::Event lmb_press{
 		input::event_class::MOUSE_BUTTON,
@@ -247,12 +246,18 @@ void simulation_demo_51(const util::Path &path) {
 	// binding must still reject a move for that selection.
 	camera->look_at_coord(position_at_zero(state, enemy_id).to_scene3());
 	bindings->lookup(lmb_press).transform(press_args, controller);
+	input::Event modified_release{
+		input::event_class::MOUSE_BUTTON,
+		Qt::MouseButton::LeftButton,
+		Qt::AltModifier,
+		QEvent::MouseButtonRelease};
 	input::event_arguments inspect_args{
-		lmb_release, coord::input{641, 359}, coord::input_delta{1, -1}, {}};
-	bindings->lookup(lmb_release).transform(inspect_args, controller);
+		modified_release, coord::input{641, 359}, coord::input_delta{1, -1}, {}};
+	bindings->lookup(modified_release).transform(inspect_args, controller);
 	simulation->get_event_loop()->reach_time(time::time_t{0}, state);
-	if (controller->get_selected() != std::vector<entity_id_t>{enemy_id}) {
-		throw std::runtime_error{"demo 51 pin 5 FAILED: enemy could not be inspected"};
+	if (controller->get_selected() != std::vector<entity_id_t>{enemy_id}
+	    or controller->has_drag_select_start()) {
+		throw std::runtime_error{"demo 51 pin 5 FAILED: jitter or a modifier prevented point selection"};
 	}
 	camera->look_at_coord(coord::scene3{4.0, 2.0, 0.0});
 	if (bindings->lookup(rmb).transform(args, controller) != nullptr) {

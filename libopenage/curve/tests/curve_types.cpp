@@ -423,6 +423,35 @@ void curve_types() {
 		TESTEQUALS(c.get(1), 0);
 		TESTEQUALS(c.get(5), 0);
 	}
+
+	{
+		auto loop = std::make_shared<event::EventLoop>();
+		Segmented<int> original{loop, 0, "original", nullptr, 7};
+		original.set_insert(0, 0);
+		original.set_insert_jump(2, 20, 40);
+		original.set_insert(4, 60);
+		const auto &frames = original.get_container();
+
+		Segmented<int> restored{loop, 1};
+		for (int i = 0; i < 6; ++i) {
+			restored.set_insert(i, -1);
+		}
+		TESTEQUALS(restored.get(5), -1);
+		restored.restore_keyframes({frames.begin(), frames.end()});
+
+		TESTEQUALS(restored.frame(time::TIME_MIN).second, 7);
+		TESTEQUALS(restored.get(-1), 7);
+		TESTEQUALS(restored.get(1), 10);
+		TESTEQUALS(restored.get(2), 40);
+		TESTEQUALS(restored.get(3), 50);
+		TESTEQUALS(restored.get(5), 60);
+
+		TESTTHROWS(restored.restore_keyframes({}));
+		TESTTHROWS(restored.restore_keyframes({{0, 0}}));
+		TESTTHROWS(restored.restore_keyframes({{time::TIME_MIN, 0}, {time::TIME_MIN, 1}}));
+		TESTTHROWS(restored.restore_keyframes({{time::TIME_MIN, 0}, {2, 2}, {1, 1}}));
+		TESTEQUALS(restored.get(3), 50);
+	}
 }
 
 } // namespace openage::curve::tests

@@ -2,6 +2,8 @@
 
 #include "game_entity.h"
 
+#include <algorithm>
+
 #include "error/error.h"
 #include "gamestate/api/ability.h"
 #include "gamestate/api/animation.h"
@@ -12,6 +14,7 @@
 #include "gamestate/component/base_component.h"
 #include "gamestate/component/internal/ownership.h"
 #include "gamestate/component/internal/position.h"
+#include "gamestate/player.h"
 #include "log/message.h"
 #include "renderer/stages/world/render_entity.h"
 
@@ -21,6 +24,38 @@ GameEntity::GameEntity(entity_id_t id) :
 	id{id},
 	components{},
 	render_entity{nullptr} {
+}
+
+nyan::fqon_t GameEntity::get_path_type() {
+	const auto move = this->try_get_component_as<component::Move>(component::component_t::MOVE);
+	if (not move) {
+		return {};
+	}
+	// Older DE2 conversions put some ship classes on Land.
+	if (this->is_ship and this->definition.starts_with("de2_base.")) {
+		return "de2_base.data.util.path_type.types.Water";
+	}
+	if (not move->get_ability().has("Move.path_type")) {
+		return {};
+	}
+	return move->get_ability().get_object("Move.path_type").get_name();
+}
+
+bool GameEntity::is_transport_ship() {
+	return not this->is_dead() and this->transport_capacity > 0
+	   and not this->has_component(component::component_t::BUILD)
+	   and this->get_path_type().ends_with(".Water");
+}
+
+int64_t GameEntity::effective_transport_capacity(const Player *owner) const {
+	int64_t capacity = 5;
+	if (owner and owner->has_researched("de2_base.data.tech.generic.careening.careening.Careening")) {
+		capacity += 5;
+	}
+	if (owner and owner->has_researched("de2_base.data.tech.generic.dry_dock.dry_dock.DryDock")) {
+		capacity += 10;
+	}
+	return std::clamp(this->transport_capacity, int64_t{0}, capacity);
 }
 
 std::shared_ptr<GameEntity> GameEntity::copy(entity_id_t id) {
@@ -94,6 +129,20 @@ void GameEntity::render_death(const time::time_t &time) {
 		end += this->corpse_duration;
 	}
 	this->animation_removal_time = end;
+}
+
+bool GameEntity::render_felled(const time::time_t &time,
+                               std::optional<coord::phys_angle_t> fall_angle) {
+	if (this->death_animation.empty()) {
+		return false;
+	}
+	const auto position = this->try_get_component_as<component::Position>(component::component_t::POSITION);
+	if (position) {
+		position->set_position(time, position->get_positions().get(time));
+		position->set_angle(time, fall_angle.value_or(position->get_angles().get(time)));
+	}
+	this->render_update(time, this->death_animation);
+	return true;
 }
 
 bool GameEntity::play_animation(const nyan::Object &ability, const time::time_t &time) {

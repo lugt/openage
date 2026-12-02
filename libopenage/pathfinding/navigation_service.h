@@ -34,10 +34,14 @@
 
 #pragma once
 
+#include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
+#include "coord/phys.h"
 #include "gamestate/component/api/footprint.h"
 #include "pathfinding/grid_astar.h"
 #include "scenario/static_occupancy_grid.h"
@@ -79,6 +83,32 @@ public:
 		const GridAStarPathfinder::StepAllowed &step_allowed = {}) const;
 
 	/**
+	 * Check whether a cell is statically walkable for the given mover clearance.
+	 */
+	bool is_walkable_for_mover(
+		openage::gamestate::scenario::CellPosition cell,
+		MoverFootprint mover) const;
+
+	/**
+	 * Check whether a continuous world position (x, y) is clear for the given mover.
+	 */
+	bool is_position_clear(double x, double y, MoverFootprint mover) const;
+
+	/**
+	 * Check whether the straight segment from (x0, y0) to (x1, y1) is
+	 * collision-free against inflated static obstacles and unwalkable terrain.
+	 */
+	bool has_line_of_sight(double x0, double y0, double x1, double y1, MoverFootprint mover) const;
+
+	/**
+	 * Greedy string-pulling LOS smoothing over world-space waypoints.
+	 */
+	std::vector<coord::phys3> smooth_path(
+		const std::vector<coord::phys3> &raw,
+		MoverFootprint mover,
+		const std::function<bool(const coord::phys3 &, const coord::phys3 &)> &segment_allowed = {}) const;
+
+	/**
 	 * Read-only access to the underlying grid (for diagnostics /
 	 * tests).
 	 */
@@ -95,9 +125,14 @@ public:
 	}
 
 private:
+	std::shared_ptr<const GridAStarPathfinder> get_or_create_finder(
+		MoverFootprint mover) const;
+
 	std::shared_ptr<openage::gamestate::scenario::NavigationGrid> grid_;
 	std::vector<openage::gamestate::component::FootprintBounds>
 		static_obstacles_;
+	mutable std::mutex cache_mutex_;
+	mutable std::map<std::pair<double, double>, std::shared_ptr<const GridAStarPathfinder>> finder_cache_;
 };
 
 

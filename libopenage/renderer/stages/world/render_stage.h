@@ -5,12 +5,15 @@
 #include "gamestate/visibility.h"
 
 #include <optional>
+#include <string>
 
 #include <memory>
 #include <shared_mutex>
 #include <unordered_map>
 #include <vector>
 
+#include "coord/phys.h"
+#include "time/time.h"
 #include "util/path.h"
 
 namespace openage {
@@ -74,6 +77,20 @@ public:
 	 */
 	std::shared_ptr<renderer::RenderPass> get_render_pass();
 
+	struct PlacementPreview {
+		std::string animation;
+		coord::phys3 position;
+		coord::phys_angle_t angle;
+		uint32_t owner;
+		bool operator==(const PlacementPreview &) const = default;
+	};
+
+	/** Color-only layer for the mouse placement preview. */
+	std::shared_ptr<renderer::RenderPass> get_placement_render_pass();
+
+	/** Set or clear a preview on the render thread without writing to the world picking buffer. */
+	void set_placement_preview(std::optional<PlacementPreview> preview);
+
 	/**
 	 * Add a new render entity of the world renderer.
 	 *
@@ -121,6 +138,10 @@ private:
 	 */
 	void init_uniform_ids();
 
+	void update_renderables(WorldObject &object, RenderPass &pass, const time::time_t &at,
+	                        float opacity, bool world_depth);
+	void resize_placement_target(size_t width, size_t height);
+
 	/**
 	 * Reference to the openage renderer.
 	 */
@@ -140,6 +161,10 @@ private:
 	 * Render pass for the world drawing.
 	 */
 	std::shared_ptr<renderer::RenderPass> render_pass;
+	std::shared_ptr<renderer::RenderPass> placement_render_pass;
+	std::shared_ptr<RenderEntity> placement_entity;
+	std::shared_ptr<WorldObject> placement_object;
+	std::optional<PlacementPreview> placement_preview;
 
 	/**
 	 * Render entities requested by the game world.

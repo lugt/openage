@@ -3,6 +3,7 @@
 #include "send_command.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "coord/phys.h"
@@ -10,6 +11,7 @@
 #include "gamestate/component/internal/command_queue.h"
 #include "gamestate/component/internal/commands/attack.h"
 #include "gamestate/component/internal/ownership.h"
+#include "gamestate/component/internal/position.h"
 #include "gamestate/component/api/attack.h"
 #include "gamestate/system/idle.h"
 #include "gamestate/system/move.h"
@@ -18,6 +20,7 @@
 #include "gamestate/game_entity.h"
 #include "gamestate/component/api/gather.h"
 #include "gamestate/game_state.h"
+#include "gamestate/player.h"
 #include "gamestate/types.h"
 #include "log/log.h"
 
@@ -68,24 +71,143 @@ void SendCommandHandler::invoke(openage::event::EventLoop &loop,
 	                                                     std::vector<gamestate::entity_id_t>{});
 	const bool has_issuer = params.check_type<player_id_t>("issuer");
 	const auto issuer = params.get("issuer", player_id_t{});
+	if (has_issuer
+	    and (not gstate->get_players().contains(issuer)
+	         or gstate->get_player(issuer)->is_eliminated())) {
+		return;
+	}
 	std::erase_if(ids, [&](entity_id_t id) {
 		if (not gstate->has_game_entity(id)) {
 			return true;
 		}
 		const auto entity = gstate->get_game_entity(id);
 		const auto owner = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
-		return entity->is_dead() or (has_issuer and (not owner or owner->get_owners().get(time) != issuer));
+		if (entity->is_dead() or entity->is_embarked()) {
+			return true;
+		}
+		if (owner) {
+			const auto pid = owner->get_owners().get(time);
+			if (gstate->get_players().contains(pid) and gstate->get_player(pid)->is_eliminated()) {
+				return true;
+			}
+			if (has_issuer and pid != issuer) {
+				return true;
+			}
+		}
+		else if (has_issuer) {
+			return true;
+		}
+		return false;
 	});
 	for (auto id : ids) {
-		++gstate->get_game_entity(id)->repair_order;
+		auto entity = gstate->get_game_entity(id);
+		++entity->repair_order;
+		if (command_type != component::command::command_t::TRADE) {
+			entity->trade_state.active = false;
+			++entity->trade_state.order;
+		}
+		if (command_type != component::command::command_t::EMBARK
+		    and command_type != component::command::command_t::DISEMBARK) {
+			++entity->transport_order;
+		}
+	}
+	if (command_type == component::command::command_t::EMBARK) {
+		const auto transport_id = params.get("target_id", gamestate::entity_id_t{0});
+		for (auto id : ids) {
+			auto entity = gstate->get_game_entity(id);
+			++entity->heal_order;
+			++entity->construction_order;
+			if (entity->building_site != 0) {
+				loop.create_event("game.construction", target, state, time, {
+					{"entity_id", entity->building_site}, {"worker", id}, {"depart", true},
+				});
+				entity->building_site = 0;
+			}
+			if (auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER)) {
+				++gather->order;
+			}
+			if (auto attack = entity->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
+				attack->stop_attack();
+			}
+		}
+		openage::event::EventHandler::param_map::map_t embark_params{
+			{"action", std::string{"embark"}},
+			{"transport_id", transport_id},
+			{"passenger_ids", ids},
+		};
+		if (has_issuer) {
+			embark_params.emplace("issuer", issuer);
+		}
+		loop.create_event("game.transport", target, state, time, embark_params);
+		return;
+	}
+	if (command_type == component::command::command_t::DISEMBARK) {
+		const auto dest = params.get("target", coord::phys3{0, 0, 0});
+		for (auto id : ids) {
+			auto entity = gstate->get_game_entity(id);
+			++entity->heal_order;
+			++entity->construction_order;
+			if (auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER)) {
+				++gather->order;
+			}
+			if (auto attack = entity->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
+				attack->stop_attack();
+			}
+			openage::event::EventHandler::param_map::map_t disembark_params{
+				{"action", std::string{"disembark"}},
+				{"transport_id", id},
+				{"target", dest},
+			};
+			if (has_issuer) {
+				disembark_params.emplace("issuer", issuer);
+			}
+			loop.create_event("game.transport", target, state, time, disembark_params);
+		}
+		return;
+	}
+	if (command_type == component::command::command_t::TRADE) {
+		const auto post_id = params.get("target_id", gamestate::entity_id_t{0});
+		for (auto id : ids) {
+			openage::event::EventHandler::param_map::map_t trade_params{
+				{"trader_id", id},
+				{"target_post_id", post_id},
+			};
+			if (has_issuer) {
+				trade_params.emplace("issuer", issuer);
+			}
+			loop.create_event("game.trade", target, state, time, trade_params);
+		}
+		return;
 	}
 	if (command_type == component::command::command_t::GATHER) {
+		const auto target_id = params.get("target_id", entity_id_t{});
+		const auto manual_depot = params.get("manual_depot", entity_id_t{});
+		if (ids.size() > 1 and target_id != 0 and gstate->has_game_entity(target_id)) {
+			const auto target_entity = gstate->get_game_entity(target_id);
+			if (const auto tpos = target_entity->try_get_component_as<component::Position>(component::component_t::POSITION)) {
+				const auto tpoint = tpos->get_positions().get(time);
+				std::ranges::sort(ids, [&](entity_id_t a, entity_id_t b) {
+					auto dist = [&](entity_id_t eid) {
+						const auto pos = gstate->get_game_entity(eid)->try_get_component_as<component::Position>(component::component_t::POSITION);
+						if (not pos) {
+							return 1e9;
+						}
+						const auto p = pos->get_positions().get(time);
+						return std::hypot((p.ne - tpoint.ne).to_double(), (p.se - tpoint.se).to_double());
+					};
+					return std::pair{dist(a), a} < std::pair{dist(b), b};
+				});
+			}
+		}
 		for (auto id : ids) {
 			++gstate->get_game_entity(id)->heal_order;
 			openage::event::EventHandler::param_map::map_t order{
 				{"worker_id", id},
-				{"resource_id", params.get("target_id", entity_id_t{})},
+				{"resource_id", target_id},
 			};
+			if (manual_depot != 0) {
+				order.emplace("manual_depot", manual_depot);
+			}
 			loop.create_event("game.gather", target, state, time, order);
 		}
 		return;

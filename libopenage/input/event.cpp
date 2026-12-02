@@ -2,10 +2,24 @@
 
 #include "event.h"
 
+#include <cstdlib>
 #include <functional>
 #include <utility>
 
+#include <QGuiApplication>
+#include <QStyleHints>
+
 namespace openage::input {
+
+bool is_selection_drag(const coord::input &start, const coord::input &current) {
+	const auto offset = current - start;
+	const auto *application = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+	if (not application) {
+		return std::abs(offset.x) > 3 or std::abs(offset.y) > 3;
+	}
+	return std::abs(offset.x) + std::abs(offset.y) >= application->styleHints()->startDragDistance();
+}
+
 
 int event_class_hash::operator()(const event_class &c) const {
 	return std::hash<int>()(static_cast<int>(c));

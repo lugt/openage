@@ -29,6 +29,7 @@ MissionView::MissionView(
 		}
 	}
 	this->victory_reason_ = state.victory_reason();
+	this->defeat_reason_ = state.defeat_reason();
 
 	for (const auto &id : state.registered_objectives()) {
 		auto s = state.objective_state(id);

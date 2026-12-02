@@ -21,6 +21,12 @@ Save Settings writes `logs/launcher/settings.json`; settings are not saved autom
 Pass `--settings PATH` to use another preferences file.
 Complete per-run logs are saved under `logs/launcher/`, while the on-screen log retains at most 3000 lines.
 The log folder button opens that directory.
+
+Open **高级选项 → 存档查看** and choose an openage `.oasave` file.
+Use **打印到日志** to inspect its sections in the launcher, or **导出文本…** to save the complete UTF-8 output.
+Both actions use `bin/run dump-save` through the configured executable.
+The viewer also opens historical openage text saves.
+Drag the divider in the advanced window to resize the log pane.
 For an interactive converter prompt, type a response in the input field and send it.
 
 ## Game and Wallace
@@ -47,6 +53,40 @@ Only the existing first two playable mission choices are exposed; this does not 
 Wallace scripts require Bash, the repository's native build and existing converted assets; the launcher rejects incompatible custom executable/asset/config paths instead of silently ignoring them.
 They launch the windowed path, and headless regression belongs in the Tests tab.
 The existing crash-marker audit remains active and window parameters are forwarded to the same game entry.
+
+## Game setup and AI
+
+Open **高级选项 → 建立游戏** to start a standard game or select an installed map, built-in scenario or converted campaign mission.
+Scroll within the setup page to reach more options.
+The page shows the selected mission's map dimensions, fog settings and victory rule when available.
+Selecting a player shows that slot's original civilization and opening food, wood, gold and stone.
+These values come from the selected mission, whose rules and triggers remain authoritative.
+Use **开始游戏** in this page to launch the selected setup.
+Choose a player slot and enable its AI before selecting a strategy and difficulty.
+Choose **默认**, **开启**, or **关闭** for individual behaviors.
+To override a numeric setting, enable its checkbox and adjust the spinner.
+The population limit applies to all players in the selected game.
+Each slot can select protected units from the mission and load an existing JSON mission plan using the file picker.
+The launcher keeps AI settings separately for each mission and writes a temporary engine config at launch.
+Use **保存设置** to reuse these selections after restarting the launcher.
+Slot 0 is the local player, so enabling AI for it gives the controller that slot.
+See [computer player design](code/game_simulation/ai.md) for strategy, mission plan and active-controller save limitations.
+
+### Standard Game
+
+Click **新建标准游戏** or select **标准游戏** in **高级选项 → 建立游戏**.
+Choose a map template, side length, map resource abundance and player count.
+The available templates are Open Plains, Forest Clearings and River Fords, with maps from 96 to 240 tiles per side and two to eight players.
+Enter a seed or use **随机种子** to generate one, then select **开始游戏**.
+The same seed and settings reproduce the same terrain, starting positions and resource placements.
+Map abundance changes the number of deposits and trees while the opening stockpile stays the same.
+Every player starts with a generic civilization, a Town Center, three villagers and a scout.
+Opponents default to HD 3.6 on Moderate and can use any of the three AI profiles.
+Destroy the opponents' starting Town Centers and defend your own.
+The launcher builds a temporary Mission Pack for the session using converted `de2_base` assets.
+Standard games follow the same [active AI save and restore limitations](code/game_simulation/ai.md#shared-controller-behavior) as other games.
+River crossings use a converted road graphic when the shallows graphic is missing.
+The generator uses original templates and has no dependency on AoE II random map scripts.
 
 ## Tests
 

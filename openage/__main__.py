@@ -12,6 +12,7 @@ import argparse
 import multiprocessing
 import os
 import sys
+from pathlib import Path
 
 from .log import ENV_VERBOSITY, set_loglevel, verbosity_to_level
 
@@ -72,6 +73,45 @@ def _validate_nyan_entry(args, _error) -> int:
         continue_on_error=args.continue_on_error,
         strict=args.strict,
     )
+
+
+def _read_save_text(args) -> str:
+    """Read a historical text save or decode a binary openage save."""
+    snapshot = args.save.read_bytes()
+    if snapshot.startswith((b"OPENAGE_SAVE_V1|", b"OPENAGE_SAVE_V2|")):
+        return snapshot.decode("utf-8")
+
+    from .cppinterface.exctranslate import CPPException
+    from .cppinterface.setup import setup
+
+    try:
+        # The native module is generated from Cython at build time.
+        from .gamestate.save_dump import dump_save  # ty: ignore[unresolved-import]
+    except ImportError as exc:
+        raise ValueError("Rebuild openage to enable the binary save viewer.") from exc
+
+    setup(args)
+    try:
+        return dump_save(snapshot)
+    except CPPException as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _dump_save_entry(args, error) -> int:
+    """Print an openage save as readable records."""
+    try:
+        text = _read_save_text(args)
+        if args.output is None:
+            sys.stdout.buffer.write(text.encode("utf-8"))
+        else:
+            if args.save.resolve() == args.output.resolve() or (
+                args.output.exists() and args.save.samefile(args.output)
+            ):
+                error("the text output must differ from the source save")
+            args.output.write_text(text, encoding="utf-8")
+    except (OSError, ValueError, RuntimeError) as exc:
+        error(str(exc))
+    return 0
 
 
 def main(argv=None):
@@ -153,6 +193,11 @@ def main(argv=None):
     from .codegen.main import init_subparser
 
     init_subparser(subparsers.add_parser("codegen", parents=[global_cli]))
+
+    save_cli = subparsers.add_parser("dump-save", parents=[global_cli], help="Print an openage save as text.")
+    save_cli.add_argument("save", type=Path, help="Openage .oasave file to inspect.")
+    save_cli.add_argument("-o", "--output", type=Path, help="Write text to this file instead of stdout.")
+    save_cli.set_defaults(entrypoint=_dump_save_entry)
 
     # Sprint A / Task 2: validate-nyan subcommand.
     validate_nyan = subparsers.add_parser(

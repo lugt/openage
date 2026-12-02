@@ -2,12 +2,18 @@
 
 #include "attack.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <numbers>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "coord/phys.h"
 #include "coord/tile.h"
+#include "curve/continuous.h"
+#include "curve/segmented.h"
 #include "event/event_loop.h"
 #include "gamestate/component/api/attack.h"
 #include "gamestate/component/api/build.h"
@@ -28,6 +34,8 @@
 #include "log/log.h"
 #include "log/message.h"
 #include "pathfinding/attack_approach.h"
+#include "renderer/render_factory.h"
+#include "renderer/stages/world/render_entity.h"
 
 
 namespace openage::gamestate::event {
@@ -65,6 +73,9 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 		}
 		auto entity = gstate->get_game_entity(attacker_id);
 
+		if (entity->is_dead() or entity->is_embarked()) {
+			continue;
+		}
 		std::shared_ptr<component::Attack> attack_comp;
 		if (entity->has_component(component::component_t::ATTACK)) {
 			attack_comp = std::dynamic_pointer_cast<component::Attack>(
@@ -136,8 +147,16 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 			continue;
 		}
 		auto target_entity = gstate->get_game_entity(resolved_target);
+		if (target_entity->is_dead() or target_entity->is_embarked()) {
+			attack_comp->stop_attack();
+			continue;
+		}
 		auto source_owner = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
 		auto target_owner = target_entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
+		if (source_owner and gstate->get_player(source_owner->get_owners().get(time))->is_eliminated()) {
+			attack_comp->stop_attack();
+			continue;
+		}
 		if (source_owner and target_owner
 		    and not (entity->wildlife_predator and gstate->get_player(source_owner->get_owners().get(time))->is_gaia)
 		    and gstate->get_stance(source_owner->get_owners().get(time), target_owner->get_owners().get(time))
@@ -224,6 +243,8 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 					if (attack_comp->convert_rounds >= 4) {
 						gstate->record_enemy_loss(resolved_target, attacker_owner->get_owners().get(time), time);
 						target_owner->set_owner(time, attacker_owner->get_owners().get(time));
+						gstate->invalidate_visibility();
+						gstate->invalidate_economies();
 						if (auto target_attack = target_entity->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
 							target_attack->stop_attack();
 						}
@@ -244,6 +265,123 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 				               ? attack_comp->get_damage_against(*live->get_resistance())
 				               : attack_comp->get_damage();
 				auto health_fqon = attack_comp->get_health_attribute_fqon();
+				const player_id_t killer_id = source_owner ? source_owner->get_owners().get(time) : player_id_t{UINT64_MAX};
+
+				if (attack_comp->is_ranged_projectile()) {
+					const double min_range = attack_comp->get_min_range();
+					if (dist >= min_range and damage > 0 and not health_fqon.empty()) {
+						const auto spec = attack_comp->get_projectile_spec();
+						coord::phys3 aim_point = target_pos;
+						const double raw_horiz = std::hypot(
+							(target_pos.ne - attacker_pos.ne).to_double(),
+							(target_pos.se - attacker_pos.se).to_double());
+						const bool has_ballistics = source_owner
+						    and gstate->get_player(killer_id)->has_researched(
+								"de2_base.data.tech.generic.ballistics.ballistics.Ballistics");
+						if (has_ballistics) {
+							const double dt = 0.1;
+							const auto next_pos = target_pos_comp->get_positions().get(
+								time + time::time_t::from_double(dt));
+							const double vx = (next_pos.ne - target_pos.ne).to_double() / dt;
+							const double vy = (next_pos.se - target_pos.se).to_double() / dt;
+							double t_est = raw_horiz / std::max(spec.speed, 1.0);
+							for (int iter = 0; iter < 2; ++iter) {
+								const double lead_ne = target_pos.ne.to_double() + vx * t_est;
+								const double lead_se = target_pos.se.to_double() + vy * t_est;
+								t_est = std::hypot(lead_ne - attacker_pos.ne.to_double(),
+								                   lead_se - attacker_pos.se.to_double())
+								      / std::max(spec.speed, 1.0);
+							}
+							aim_point.ne = coord::phys_t{target_pos.ne.to_double() + vx * t_est};
+							aim_point.se = coord::phys_t{target_pos.se.to_double() + vy * t_est};
+						}
+
+						uint64_t seed = static_cast<uint64_t>(attacker_id) * 0x9E3779B97F4A7C15ULL
+						              ^ static_cast<uint64_t>(resolved_target) * 0xBF58476D1CE4E5B9ULL
+						              ^ static_cast<uint64_t>(time.get_raw_value()) * 0x94D049BB133111EBULL;
+						seed ^= seed >> 30;
+						seed *= 0xBF58476D1CE4E5B9ULL;
+						seed ^= seed >> 27;
+						const double roll = static_cast<double>(seed & 0xFFFFULL) / 65536.0;
+						const double angle_rad = static_cast<double>((seed >> 16) & 0xFFFFULL)
+						                       / 65536.0 * (2.0 * std::numbers::pi);
+						if (roll * 100.0 > spec.accuracy) {
+							const double spread = std::max(0.1, spec.dispersion)
+							                    * std::max(0.5, dist / std::max(range, 1.0));
+							aim_point.ne = coord::phys_t{aim_point.ne.to_double() + std::cos(angle_rad) * spread};
+							aim_point.se = coord::phys_t{aim_point.se.to_double() + std::sin(angle_rad) * spread};
+						}
+
+						const double horiz_dist = std::hypot(
+							(aim_point.ne - attacker_pos.ne).to_double(),
+							(aim_point.se - attacker_pos.se).to_double());
+						const double flight_time = std::max(0.08, horiz_dist / std::max(spec.speed, 1.0));
+						const auto impact_time = time + time::time_t::from_double(flight_time);
+						const double hit_radius = std::max(
+							0.45,
+							std::max(target_entity->footprint().radius_x(),
+							         target_entity->footprint().radius_y()));
+
+						if (auto rf = gstate->get_render_factory(); rf and not spec.sprite_path.empty()) {
+							auto proj_render = rf->add_world_render_entity();
+							coord::phys3 launch_pos = attacker_pos;
+							launch_pos.up = launch_pos.up + coord::phys_t{0.6};
+							curve::Continuous<coord::phys3> pos_curve{
+								gstate->get_event_loop(), 0, "", nullptr, launch_pos};
+							const double arc_height = std::clamp(horiz_dist * 0.12, 0.25, 2.5);
+							for (int k = 0; k <= 6; ++k) {
+								const double u = static_cast<double>(k) / 6.0;
+								const auto kt = time + time::time_t::from_double(flight_time * u);
+								coord::phys3 kp{
+									coord::phys_t{attacker_pos.ne.to_double() + (aim_point.ne - attacker_pos.ne).to_double() * u},
+									coord::phys_t{attacker_pos.se.to_double() + (aim_point.se - attacker_pos.se).to_double() * u},
+									coord::phys_t{attacker_pos.up.to_double() * (1.0 - u)
+									              + aim_point.up.to_double() * u
+									              + 0.6 * (1.0 - u) + 0.2 * u
+									              + arc_height * 4.0 * u * (1.0 - u)},
+								};
+								pos_curve.set_insert(kt, kp);
+							}
+							curve::Segmented<coord::phys_angle_t> angle_curve{gstate->get_event_loop(), 0};
+							const auto face = (aim_point != attacker_pos)
+							                      ? (aim_point - attacker_pos).to_angle()
+							                      : coord::phys_angle_t::zero();
+							angle_curve.set_insert(time, face);
+							proj_render->update(0, pos_curve, angle_curve, spec.sprite_path, time,
+							                    static_cast<uint32_t>(killer_id));
+							proj_render->mark_removed(impact_time);
+						}
+
+						const uint64_t proj_id = gstate->add_projectile(ActiveProjectile{
+							.attacker_id = attacker_id,
+							.owner = killer_id,
+							.target_id = resolved_target,
+							.start = attacker_pos,
+							.aim_point = aim_point,
+							.launch_time = time,
+							.impact_time = impact_time,
+							.speed = spec.speed,
+							.hit_radius = hit_radius,
+							.splash_radius = spec.splash_radius,
+						});
+						loop.create_event("game.projectile_impact", target, state, impact_time, {
+							{"projectile_id", proj_id},
+							{"attacker_id", attacker_id},
+							{"target_id", resolved_target},
+							{"killer", killer_id},
+							{"damage", damage},
+							{"health_fqon", health_fqon},
+							{"aim_ne", aim_point.ne.to_double()},
+							{"aim_se", aim_point.se.to_double()},
+							{"hit_radius", hit_radius},
+							{"splash_radius", spec.splash_radius},
+						});
+					}
+					auto next_hit = time + time::time_t::from_double(attack_comp->get_cooldown());
+					attack_comp->set_next_attack_time(next_hit);
+					schedule_followup(next_hit);
+					continue;
+				}
 
 				if (damage > 0 and not health_fqon.empty()) {
 					// P3.2: route damage through the dedicated
@@ -255,7 +393,7 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 					openage::event::EventHandler::param_map::map_t effect_params{
 						{"target_id", resolved_target},
 						{"amount", damage},
-						{"killer", source_owner ? source_owner->get_owners().get(time) : player_id_t{UINT64_MAX}},
+						{"killer", killer_id},
 						{"attribute_fqon", health_fqon},
 					};
 					loop.create_event("game.apply_discrete_effect",
@@ -264,6 +402,43 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 					                   << " target=" << resolved_target
 					                   << " damage=" << damage
 					                   << " dispatched ApplyDiscreteEffect event at t=" << time);
+
+					if (entity->definition.find("demolition_") != std::string::npos) {
+						for (const auto &[other_id, other_entity] : gstate->get_game_entities()) {
+							if (other_id == attacker_id or other_id == resolved_target
+							    or not other_entity or other_entity->is_dead() or other_entity->is_embarked()) {
+								continue;
+							}
+							auto other_owner = other_entity->try_get_component_as<component::Ownership>(
+								component::component_t::OWNERSHIP);
+							auto other_pos = other_entity->try_get_component_as<component::Position>(
+								component::component_t::POSITION);
+							if (not other_pos or not other_entity->has_component(component::component_t::LIVE)) {
+								continue;
+							}
+							if (source_owner and other_owner
+							    and gstate->get_stance(killer_id, other_owner->get_owners().get(time))
+							            != DiplomaticStance::Enemy) {
+								continue;
+							}
+							const auto p = other_pos->get_positions().get(time);
+							if (std::hypot((p.ne - target_pos.ne).to_double(),
+							               (p.se - target_pos.se).to_double()) <= 2.5) {
+								loop.create_event("game.apply_discrete_effect", target, state, time, {
+									{"target_id", other_id},
+									{"amount", damage},
+									{"killer", killer_id},
+									{"attribute_fqon", health_fqon},
+								});
+							}
+						}
+						attack_comp->stop_attack();
+						loop.create_event("game.death", target, state, time, {
+							{"target_id", attacker_id},
+							{"killer", killer_id},
+						});
+						continue;
+					}
 				}
 				else {
 					log::log(MSG(warn) << "AttackHandler: cannot hit attacker=" << attacker_id
@@ -288,7 +463,7 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 		else if (entity->has_component(component::component_t::MOVE)) {
 			attack_comp->set_approaching(true);
 			auto map = gstate->get_map();
-			auto navigation = map ? map->get_navigation_service() : nullptr;
+			auto navigation = map ? map->get_navigation_service(*entity) : nullptr;
 			auto move_time = time::time_t::zero();
 			if (navigation) {
 				const auto approach = pathfinding::find_attack_approach(
@@ -419,6 +594,119 @@ void HealHandler::invoke(openage::event::EventLoop &loop,
 time::time_t HealHandler::predict_invoke_time(const std::shared_ptr<openage::event::EventEntity> &,
                                               const std::shared_ptr<openage::event::State> &,
                                               const time::time_t &at) {
+	return at;
+}
+
+ProjectileImpactHandler::ProjectileImpactHandler() :
+	openage::event::OnceEventHandler{"game.projectile_impact"} {}
+
+void ProjectileImpactHandler::setup_event(const std::shared_ptr<openage::event::Event> &,
+                                          const std::shared_ptr<openage::event::State> &) {}
+
+void ProjectileImpactHandler::invoke(openage::event::EventLoop &loop,
+                                     const std::shared_ptr<openage::event::EventEntity> &target,
+                                     const std::shared_ptr<openage::event::State> &state,
+                                     const time::time_t &time,
+                                     const param_map &params) {
+	auto gstate = std::dynamic_pointer_cast<openage::gamestate::GameState>(state);
+	const auto proj_id = params.get("projectile_id", uint64_t{0});
+	gstate->remove_projectile(proj_id);
+
+	const auto target_id = params.get("target_id", entity_id_t{0});
+	const auto killer_id = params.get("killer", player_id_t{UINT64_MAX});
+	const auto damage = params.get("damage", int64_t{0});
+	const auto health_fqon = params.get("health_fqon", nyan::fqon_t{});
+	if (damage <= 0 or health_fqon.empty()) {
+		return;
+	}
+	const double aim_ne = params.get("aim_ne", 0.0);
+	const double aim_se = params.get("aim_se", 0.0);
+	const double hit_radius = params.get("hit_radius", 0.45);
+	const double splash_radius = params.get("splash_radius", 0.0);
+
+	if (splash_radius > 0.0) {
+		for (const auto &[other_id, other] : gstate->get_game_entities()) {
+			if (not other or other->is_dead() or other->is_embarked()
+			    or not other->has_component(component::component_t::LIVE)) {
+				continue;
+			}
+			auto owner_comp = other->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
+			if (owner_comp and gstate->get_stance(killer_id, owner_comp->get_owners().get(time))
+			                       != DiplomaticStance::Enemy) {
+				continue;
+			}
+			auto pos_comp = other->try_get_component_as<component::Position>(component::component_t::POSITION);
+			if (not pos_comp) {
+				continue;
+			}
+			const auto pos = pos_comp->get_positions().get(time);
+			const double d = std::hypot(pos.ne.to_double() - aim_ne, pos.se.to_double() - aim_se);
+			if (d <= splash_radius) {
+				const double scale = std::max(0.5, 1.0 - 0.5 * (d / splash_radius));
+				const auto scaled = std::max<int64_t>(1, static_cast<int64_t>(std::llround(damage * scale)));
+				loop.create_event("game.apply_discrete_effect", target, state, time, {
+					{"target_id", other_id},
+					{"amount", scaled},
+					{"killer", killer_id},
+					{"attribute_fqon", health_fqon},
+				});
+			}
+		}
+		return;
+	}
+
+	if (gstate->has_game_entity(target_id)) {
+		auto target_entity = gstate->get_game_entity(target_id);
+		if (not target_entity->is_dead() and not target_entity->is_embarked()
+		    and target_entity->has_component(component::component_t::LIVE)) {
+			if (auto pos_comp = target_entity->try_get_component_as<component::Position>(
+					component::component_t::POSITION)) {
+				const auto actual = pos_comp->get_positions().get(time);
+				const double d = std::hypot(actual.ne.to_double() - aim_ne, actual.se.to_double() - aim_se);
+				if (d <= hit_radius) {
+					loop.create_event("game.apply_discrete_effect", target, state, time, {
+						{"target_id", target_id},
+						{"amount", damage},
+						{"killer", killer_id},
+						{"attribute_fqon", health_fqon},
+					});
+					return;
+				}
+			}
+		}
+	}
+
+	// Target dodged or shot scattered: check for a stray hit on another live enemy at aim_point.
+	for (const auto &[other_id, other] : gstate->get_game_entities()) {
+		if (other_id == target_id or not other or other->is_dead() or other->is_embarked()
+		    or not other->has_component(component::component_t::LIVE)) {
+			continue;
+		}
+		auto owner_comp = other->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
+		if (not owner_comp
+		    or gstate->get_stance(killer_id, owner_comp->get_owners().get(time)) != DiplomaticStance::Enemy) {
+			continue;
+		}
+		auto pos_comp = other->try_get_component_as<component::Position>(component::component_t::POSITION);
+		if (not pos_comp) {
+			continue;
+		}
+		const auto pos = pos_comp->get_positions().get(time);
+		if (std::hypot(pos.ne.to_double() - aim_ne, pos.se.to_double() - aim_se) <= 0.45) {
+			loop.create_event("game.apply_discrete_effect", target, state, time, {
+				{"target_id", other_id},
+				{"amount", std::max<int64_t>(1, damage / 2)},
+				{"killer", killer_id},
+				{"attribute_fqon", health_fqon},
+			});
+			return;
+		}
+	}
+}
+
+time::time_t ProjectileImpactHandler::predict_invoke_time(const std::shared_ptr<openage::event::EventEntity> &,
+                                                          const std::shared_ptr<openage::event::State> &,
+                                                          const time::time_t &at) {
 	return at;
 }
 

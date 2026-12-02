@@ -94,6 +94,15 @@ For tiny stuff like typo fixes, just create your PR and be done with it.
 - Aaaaaand you're done.
 
 
+Mouse selection check
+---------------------
+
+After configuring your build, run `sh scripts/check_mouse_selection.sh --install` once per clone.
+It installs local pre-commit and pre-push hooks that rebuild and test mouse selection against the current working tree.
+A build or test failure stops the corresponding Git operation.
+The check requires neither a display nor converted game assets and also runs as part of the standard CI test suite.
+If you already have custom hooks, add `sh scripts/check_mouse_selection.sh` to both of them.
+
 What makes a good Pull Request good?
 ------------------------------------
 

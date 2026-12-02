@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "coord/scene.h"
@@ -50,6 +51,9 @@ private:
     void schedule(int64_t index, time::time_t at);
     gamestate::player_id_t player(int64_t original) const;
     const DefinitionMeta *definition(const gamestate::GameEntity &entity) const;
+    void invalidate_owner_cache() const;
+    const std::unordered_map<gamestate::player_id_t, std::vector<std::shared_ptr<gamestate::GameEntity>>> &
+    entities_by_owner(time::time_t at) const;
     template <typename Fn>
     void for_each_matching(const util::json::Value &record, time::time_t at, bool effects, Fn &&fn) const;
     size_t count_matching(const util::json::Value &record, time::time_t at) const;
@@ -64,6 +68,13 @@ private:
     std::unordered_map<int64_t, DefinitionMeta> defs_by_genie_id_;
     std::unordered_map<std::string, const DefinitionMeta *> defs_by_fqon_;
     std::vector<TriggerId> trigger_ids_;
+    bool has_visibility_condition_{false};
+    std::vector<TriggerId> reactive_trigger_ids_;
+    std::optional<time::time_t> last_scheduled_at_;
+    std::unordered_set<TriggerId> scheduled_at_time_;
+    mutable std::optional<time::time_t> owner_cache_time_;
+    mutable size_t owner_cache_entity_count_{0};
+    mutable std::unordered_map<gamestate::player_id_t, std::vector<std::shared_ptr<gamestate::GameEntity>>> entities_by_owner_;
     mutable std::vector<gamestate::entity_id_t> capturable_entities_;
     mutable bool capturable_indexed_{false};
     std::map<TriggerId, time::time_t> activated_;

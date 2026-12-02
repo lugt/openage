@@ -103,7 +103,19 @@ void EventLoop::reach_time(const time::time_t &time_until,
 	// Swap in the end of the execution, else we might skip changes that happen
 	// in the main loop for one frame - which is bad btw.
 	this->queue.swap_changesets();
+	this->last_reached_time = time_until;
 	log::log(SPAM << "Loop: t=" << time_until << " was reached! ========");
+}
+
+
+std::unique_lock<std::recursive_mutex> EventLoop::lock_for_checkpoint() {
+	return std::unique_lock{this->mutex};
+}
+
+
+time::time_t EventLoop::checkpoint_time() {
+	std::unique_lock lock{this->mutex};
+	return this->last_reached_time;
 }
 
 

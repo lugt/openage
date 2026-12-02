@@ -144,27 +144,24 @@ void simulation_demo_30(const util::Path & /*path*/) {
 			throw std::runtime_error{
 				"demo 30 pin 2 FAILED: Villager-sized mover rejected"};
 		}
-		// The Villager must NOT pass through (5,8) or (10,8) --
-		// those cells are inside the inflated rect [5.8, 10.2) x
-		// [5.8, 10.2) (the cell-center (5.5, 8.5) is in there).
+		// The Villager must NOT pass through any cell whose center
+		// lies inside the inflated rect [5.8, 10.2) x [5.8, 10.2)
+		// (i.e. cells 6..9 x 6..9; cell centers at 5.5 or 10.5 have
+		// 0.3 >= 0.2 clearance outside [6, 10)).
 		for (const auto &c : wp) {
-			if ((c.x == 5 || c.x == 10) && c.y >= 6 && c.y <= 9) {
-				throw std::runtime_error{
-					"demo 30 pin 2 FAILED: Villager passed through "
-					"inflation-blocked cell ("
-					+ std::to_string(c.x) + "," + std::to_string(c.y) + ")"};
-			}
-			if ((c.y == 5 || c.y == 10) && c.x >= 6 && c.x <= 9) {
+			const double cx = static_cast<double>(c.x) + 0.5;
+			const double cy = static_cast<double>(c.y) + 0.5;
+			if (cx >= 5.8 && cx < 10.2 && cy >= 5.8 && cy < 10.2) {
 				throw std::runtime_error{
 					"demo 30 pin 2 FAILED: Villager passed through "
 					"inflation-blocked cell ("
 					+ std::to_string(c.x) + "," + std::to_string(c.y) + ")"};
 			}
 		}
-		// Path must detour above or below (y >= 11 or y <= 4).
+		// Path must detour above or below the TC (y >= 10 or y <= 5).
 		bool detoured = false;
 		for (const auto &c : wp) {
-			if (c.y >= 11 || c.y <= 4) {
+			if (c.y >= 10 || c.y <= 5) {
 				detoured = true;
 				break;
 			}

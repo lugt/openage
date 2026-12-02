@@ -71,6 +71,47 @@ Unknown profile fields and invalid option types fail explicitly.
 These switches are resolved at startup; live UI policy editing is not implemented.
 Reaction overrides must lie between 100 and 60,000 milliseconds.
 
+### Historical HD strategies
+
+Set `"strategy": "hd_3_5_ai"` or `"strategy": "hd_3_6_ai"` on a player to select a historical land strategy.
+Both profiles enable attacks and economic and military construction by default and accept the usual per-player overrides.
+Worker and army targets are upper bounds and share the configured population limit.
+The `extreme` preset uses the hardest strategic tier with the regular extreme order budget.
+
+- `hd_3_5_ai` follows the classic Conquerors difficulty behavior described in the [Ensemble Studios guide](https://userpatch.aiscripters.net/CPSB.pdf).
+  Easiest waits for a human slot to reach the next age if such a slot exists, and easiest and easy defend without initiating attacks.
+  Enabled AI profiles count as computers.
+  For other non-Gaia slots, the original scenario's human flag is used when available.
+  Moderate can attack from Castle Age, while hard and above can start in Feudal Age.
+- `hd_3_6_ai` models the default Computer introduced in the [HD 3.6 update](https://steamcommunity.com/app/221380/discussions/1/540744934297500960/).
+  The profile chooses an opening using the imported civilization when recognized and the seed otherwise.
+  Feudal pressure, fast Castle and expansion use different age-up thresholds, gatherer priorities and military timing.
+  Early attacks on its town can trigger a Feudal response, and Feudal raiders favor exposed villagers away from visible fortifications.
+
+The opening thresholds and force sizes are openage tuning values.
+Both profiles use the converted technology tree and openage order scheduler.
+Historical naval combat, difficulty resource grants and `.per` execution remain outside their coverage.
+
+### Autonomous commerce and resignation
+
+`hd_reference`, `hd_3_5_ai` and `hd_3_6_ai` enable `trade`, `tribute` and `resign` by default.
+Set the corresponding player flags to `false` to disable them.
+Commerce uses the shared market and tribute rules, including taxes and resource costs.
+Traders seek visible, completed Markets or Docks of active mutual allies.
+The profiles can train additional carts and cogs when gold is scarce, a viable trade partner is visible and population allows it.
+Trade also controls market exchanges for shortages, and requires the economy flag.
+Autonomous tribute spends surplus after local reserves and targets mutual allies, whether human or computer.
+The classic profile expands trade later and gives less frequently, with early aid at the hardest strategic tiers.
+HD 3.6 starts trade and allied assistance earlier, and can send a final resource transfer before conceding.
+The reference profile uses intermediate thresholds.
+Resignation requires sustained defeat and checks that no strong ally remains.
+The controller can concede after losing its workers, military and town centers to an active enemy, or after prolonged pressure from a much stronger visible force with little chance of rebuilding.
+Controllers with a mission plan or protected units cannot resign autonomously.
+Active mission tasks take priority over autonomous commerce.
+The thresholds are openage tuning values based on the [Conquerors guide](https://userpatch.aiscripters.net/CPSB.pdf) and [HD AI author's description of allied aid](https://steamcommunity.com/app/221380/discussions/0/540744935330258288/).
+
+### Shared controller behavior
+
 The controller submits single-actor moves, attacks and gathers through the ordinary command handler and uses the registered economy handler for production and construction.
 The production queue is the shared committed-resource and population ledger; no second AI stockpile is maintained.
 A production query reads the same nyan prerequisites as the executing handler, which still revalidates the actual order.
@@ -92,8 +133,8 @@ It emits an initial resolved-limit log and a `[PERF] ai` summary every ten wall-
 Those durations cover observation/decision/submission work; later engine events, including asynchronous movement and combat, are measured by the campaign runner's event-processing stage.
 Wall-clock measurements never influence a decision.
 Army formations, matchup-driven composition, advanced opening plans, live policy switches and a full legacy script interpreter remain design work.
-`protected_instances` explicitly excludes named scenario actors; automatic leases for all script-controlled groups are not implemented.
-Prefer conservative `attacks: false` for campaign profiles until their scripted groups have been identified.
+`protected_instances` permanently excludes named scenario actors, while `mission.leased_units` holds temporary script leases until a trigger fires or an objective opens.
+Prefer conservative `attacks: false` for campaign profiles unless an explicit `mission` plan bounds tactical goals.
 
 Operation traces contain exact raw simulation time, player, sequence, command kind, actor/target, subject and fixed-point coordinates.
 The test runner recreates the initial world and schedules the recorded operations using the same AI event-handler identity and exact time, with live decisions disabled.
@@ -101,9 +142,27 @@ It compares both the submitted operations and the sampled state byte-for-byte be
 This checks deterministic command replay, not a complete simulation checkpoint.
 Saving/loading with an active controller fails with an explicit diagnostic until pending AI/production events and stable runtime entity IDs can be restored; ordinary controller-free saves keep their existing behavior.
 
+### Campaign mission tasks
+
+Each player entry accepts an optional `mission` object separating scenario objectives (`leased_units` and ordered `tasks`) from strategy execution (`baseline`, `hd_reference`, `hd_3_5_ai` or `hd_3_6_ai`).
+Each `leased_units` entry names scenario `instances` held out of controller ownership until `release_when_trigger` fires or `release_when_objective` becomes active.
+Ordered `tasks` run sequentially once active or opened by `open_when_trigger` / `open_when_objective` and complete on explicit `complete_when_trigger` / `complete_when_objective` hooks or inherent completion rules:
+
+- `move_to_area`: march eligible units to `area` (approaching nearby walkable tiles if the center is occupied) and optionally engage mobile threats within `area_bounds` when `engage_en_route` is enabled.
+- `destroy_target`: eliminate named `targets` or enemies inside `area`, marching into `area` until Fog of War reveals the target.
+- `defend_area`: protect `area` (or `area_bounds`) against visible enemies and rally strays back inside `area`.
+- `collect_resources`: gather toward target amounts in `resources`; under strict mission mode, unassigned workers rotate across nearby explored frontier sectors around home when a needed resource deposit is still hidden under Fog of War.
+- `build_structures`: gather missing resources, reserve costs without duplicate foundations and construct `count` structures matching `subject_suffix`.
+- `train_units`: gather missing resources and train `count` units matching `subject_suffix`.
+
+Tasks may also set `restrict_units` (`all`, `military`, `workers` or `instances`), `instances`, `min_units`, `allow_economy` and `allow_scouting`.
+Once `MissionLifecycle` leaves `RUNNING`, the controller discards pending orders and stops scheduling further decisions.
+
 ## Campaign tests
 
 `bin/run test testing::ai_action_limits` checks budget boundaries, invalid profiles and civilization availability enforcement without game assets.
+`bin/run test testing::ai_historical_hd_policies` checks opening selection, economy allocation, age gating and attack timing without game assets.
+`bin/run test testing::ai_mission_director` checks mission JSON validation, dynamic trigger/objective unit leases, Fog of War target legality, walkable destination fallback, move deduplication, and resource deficit tracking without game assets.
 `bash scripts/run_wallace_golden.sh --no-build --jobs 2 --timings` prepares Mission 1 and Mission 2 sequentially and runs the existing controller-free cases plus four AI/replay cases.
 Independent cases can run in separate processes; a case's live AI and replay run sequentially against the same frozen asset metadata.
 The reported case wall time includes the second world's initialization and replay.
@@ -113,14 +172,19 @@ This gives the original opening, which otherwise has no enemy mobile army, an im
 The fixtures cover moderate/easiest limits and a disabled-controller control.
 Mission 2 uses its original villagers and Town Center, declared resource grants and an eight-population match limit to exercise gathering, housing and production.
 Explicit behavior expectations prevent an empty operation stream from passing as a successful AI test.
+Real-trigger mission task runs pass `cam1/1_Wallace_1` (eight-stage military clear), `cam1/1_Wallace_2` (economic resource goal) and `cam1/1_Wallace_3` (mixed house/barracks construction and militia training) under `baseline`, `hd_reference`, `hd_3_5_ai` and `hd_3_6_ai`, and run `eecam3/EE3_Zizka_3` with zero dropped orders and exact operation-replay parity.
+
+`scripts/ai_strategy_benchmark.py` runs headless comparisons across `baseline`, `hd_reference`, `hd_3_5_ai` and `hd_3_6_ai` for the Wallace golden cases, real-trigger campaign missions, Art of War stress scenarios and symmetric `openage_standard_game` 1v1 and four-way AI-vs-AI skirmishes, reporting per-phase CPU timings, cache hit rates and dispatch rejection counts.
+The `testing.wallace_golden.case_worker` runner also accepts optional `scenario_fqon`, `player_setup_fqon` and `modpacks` fields for non-campaign scenarios such as `openage_standard_game`.
 
 Add `--barbarossa` to include the original Barbarossa mission 1 map sandbox.
 The locally inspected source is `5_Barbarossa_1.aoe2scenario`: 200 by 200 tiles, 14,053 entities and eight non-Gaia player slots.
 Two enabled computer players exercise independent budgets, civilization restrictions and simultaneous economic decisions.
 Source filename and test variant are checked before native loading, so mission number 1 cannot confuse Wallace with Barbarossa.
 
-Full Barbarossa story execution is not supported yet.
-The inspected source contains unsupported condition type 12 and effect types 0, 1, 10, 18, 41 and 91.
+Full Barbarossa and later campaign story execution still has trigger-executor gaps in [the original scenario runtime](../../libopenage/scenario/trigger/original_scenario.cpp).
+In `5_Barbarossa_1.aoe2scenario`, condition 12 and effect types 0 (diplomacy change), 10 (AI script goal), 41 and 91 are no-ops or unhandled.
+In `EE3_Zizka_3`, effect 51 (variable update required by trigger `original.12` to track destroyed castles), effect 10 (AI script goal) and attribute/resource modifiers 36, 41, 43, 45 and 54 are currently logged no-ops.
 The sandbox exporter requires explicit `--ai-map-sandbox`, preserves source identity/hash and an audit of original trigger types, and removes all story triggers rather than executing a misleading subset.
 The initial placements, resources and map remain available for controller testing.
 This is a map-based AI regression, not proof of campaign completion or full original civilization fidelity.
@@ -226,7 +290,9 @@ Read available units, technologies, costs, bonuses and prerequisites from the pl
 A civilization profile expresses preferences over roles and unit lines, not a copied technology tree or hardcoded cost table.
 If a preferred option is unavailable, choose a legal role substitute; if no substitute exists, report an unsupported plan and choose another objective.
 Use start age, age ceiling, victory mode, resource abundance, revealed terrain, map connectivity and enabled scenario objectives as planning inputs.
-Naval transport, markets and diplomacy are disabled until their underlying simulation commands are supported.
+The simulation accepts [naval, market and diplomacy commands](README.md#trade-tribute-and-resignation) from any active player slot, and campaign triggers can script tribute between slots.
+The autonomous controller plans land, production and combat orders as well as the commerce decisions above.
+A resigned computer player stops scheduling decisions.
 A missing feature must not silently become a successful AI order.
 
 ### Military and scouting

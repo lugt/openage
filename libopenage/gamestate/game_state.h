@@ -9,7 +9,9 @@
 #include <string>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
+#include "coord/phys.h"
 #include "event/state.h"
 #include "gamestate/types.h"
 #include "gamestate/visibility.h"
@@ -27,16 +29,39 @@ namespace assets {
 class ModManager;
 }
 
+namespace renderer {
+class RenderFactory;
+}
+
 namespace event {
 class EventLoop;
 }
 
 namespace gamestate {
+namespace component {
+class Ownership;
+class Position;
+} // namespace component
+
 class GameEntity;
 enum class DiplomaticStance { Self, Ally, Neutral, Enemy };
 
 class Map;
 class Player;
+
+struct ActiveProjectile {
+	uint64_t id = 0;
+	entity_id_t attacker_id = 0;
+	player_id_t owner = 0;
+	entity_id_t target_id = 0;
+	coord::phys3 start;
+	coord::phys3 aim_point;
+	time::time_t launch_time;
+	time::time_t impact_time;
+	double speed = 7.0;
+	double hit_radius = 0.45;
+	double splash_radius = 0.0;
+};
 
 /**
  * State of the game.
@@ -79,7 +104,11 @@ public:
 	 * @param player New player.
 	 */
 	void add_player(const std::shared_ptr<Player> &player);
+	/** Return the source player's stance towards the target. */
 	DiplomaticStance get_stance(player_id_t source, player_id_t target) const;
+
+	/** Return whether both players regard each other as allies. */
+	bool are_allied(player_id_t a, player_id_t b) const;
 	bool set_stance(player_id_t source, player_id_t target, DiplomaticStance stance, bool reciprocal = false);
 	void set_player_name(player_id_t player, std::string name);
 	std::string get_player_name(player_id_t player) const;
@@ -121,24 +150,42 @@ public:
 	void enable_fog(bool share_allied_vision = false) {
 		this->fog_of_war = true;
 		this->share_allied_vision = share_allied_vision;
+		this->invalidate_visibility();
 	}
-	void set_fog_enabled(bool enabled) { this->fog_of_war = enabled; }
+	void set_fog_enabled(bool enabled) {
+		this->fog_of_war = enabled;
+		this->invalidate_visibility();
+	}
 	bool is_fog_enabled() const { return this->fog_of_war; }
-	void set_reveal_map_cheat(bool enabled) { this->reveal_map_cheat = enabled; }
+	void set_reveal_map_cheat(bool enabled) {
+		this->reveal_map_cheat = enabled;
+		this->invalidate_visibility();
+	}
 	bool is_reveal_map_cheat() const { return this->reveal_map_cheat; }
-	void set_no_fog_cheat(bool enabled) { this->no_fog_cheat = enabled; }
+	void set_no_fog_cheat(bool enabled) {
+		this->no_fog_cheat = enabled;
+		this->invalidate_visibility();
+	}
 	bool is_no_fog_cheat() const { return this->no_fog_cheat; }
 	void set_fast_actions_cheat(bool enabled) { this->fast_actions_cheat = enabled; }
 	bool fast_actions() const { return this->fast_actions_cheat; }
+	void invalidate_visibility();
+	void invalidate_economies();
+	uint64_t get_structure_epoch() const { return this->structure_epoch; }
 	/** Replace explored history on load; current visibility is recomputed afterwards. */
 	void restore_exploration(std::map<player_id_t, VisibilitySnapshot> snapshots);
 	void update_visibility(time::time_t at);
+	bool ensure_visibility_updated(time::time_t at);
+	void update_visibility_for_player(player_id_t viewer, time::time_t at);
+	bool ensure_visibility_for_player(player_id_t viewer, time::time_t at, time::time_t max_age = time::time_t::zero());
 	std::shared_ptr<const VisibilitySnapshot> visibility(player_id_t player) const;
 	bool can_see(player_id_t player, entity_id_t entity) const;
 	/** Match-wide limit is applied to every producer, including human players. */
 	void set_population_limit(int64_t limit);
 	int64_t get_population_limit() const { return this->population_limit; }
 	void update_player_economies(time::time_t at);
+	bool ensure_player_economies_updated(time::time_t at);
+	bool ensure_player_population_updated(time::time_t at);
 	PlayerEconomy player_economy(player_id_t player) const;
 	/** Sorted, thread-safe leaderboard snapshot, highest score first. */
 	std::vector<PlayerScore> player_scores() const;
@@ -154,6 +201,12 @@ public:
 	std::string action_feedback(player_id_t player) const;
 	ActionFeedback action_feedback_event(player_id_t player) const;
 	void set_action_feedback(player_id_t player, std::string message, bool is_error = false);
+
+	MarketPriceState get_market_state() const;
+	void set_market_state(const MarketPriceState &next);
+	TributeLedger get_tribute_ledger() const;
+	void record_tribute(const TributeRecord &rec);
+	void set_tribute_ledger(const TributeLedger &ledger);
 
 	/**
 	 * P4.4C: set the EventLoop handle. The constructor sets it
@@ -268,7 +321,22 @@ public:
 	const std::shared_ptr<assets::ModManager> &get_mod_manager() const;
 	void set_mod_manager(const std::shared_ptr<assets::ModManager> &mod_manager);
 
+	void attach_renderer(const std::shared_ptr<renderer::RenderFactory> &render_factory);
+	std::shared_ptr<renderer::RenderFactory> get_render_factory() const;
+	uint64_t add_projectile(ActiveProjectile projectile);
+	void remove_projectile(uint64_t id);
+	std::vector<ActiveProjectile> get_active_projectiles(time::time_t at) const;
+
 private:
+	void ensure_score_costs();
+	std::shared_ptr<VisibilitySnapshot> build_visibility_for_viewer(player_id_t viewer, time::time_t at);
+
+	struct EntityComponentCache {
+		std::shared_ptr<GameEntity> entity;
+		std::shared_ptr<component::Position> pos;
+		std::shared_ptr<component::Ownership> owner;
+	};
+
 	/**
 	 * View for the nyan game data database.
 	 */
@@ -278,6 +346,9 @@ private:
 	 * Map of all game entities in the current game by their ID.
 	 */
 	std::unordered_map<entity_id_t, std::shared_ptr<GameEntity>> game_entities;
+	std::unordered_map<entity_id_t, EntityComponentCache> entity_cache;
+	std::unordered_map<entity_id_t, std::shared_ptr<GameEntity>> sight_entities;
+	std::unordered_map<entity_id_t, std::shared_ptr<GameEntity>> pop_entities;
 
 	/**
 	 * Map of named scenario instances (PlacedEntity FQON) -> entity ID,
@@ -307,6 +378,8 @@ private:
 	bool fast_actions_cheat = false;
 	std::unordered_map<player_id_t, std::shared_ptr<const VisibilitySnapshot>> visibility_by_player;
 	mutable std::shared_mutex visibility_mutex;
+	std::optional<time::time_t> visibility_updated_at;
+	std::unordered_map<player_id_t, time::time_t> player_visibility_updated_at;
 	std::unordered_map<player_id_t, PlayerEconomy> player_economies;
 	std::vector<PlayerScore> scores;
 	std::unordered_map<nyan::fqon_t, nyan::fqon_t> score_costs;
@@ -314,6 +387,18 @@ private:
 	std::unordered_map<player_id_t, ActionFeedback> economy_feedback;
 	uint64_t next_feedback_seq = 1;
 	mutable std::shared_mutex economy_mutex;
+	std::optional<time::time_t> economies_updated_at;
+	bool population_dirty = true;
+	uint64_t structure_epoch = 1;
+	mutable MarketPriceState market_state;
+	mutable bool market_initialized = false;
+	mutable std::shared_mutex market_mutex;
+	TributeLedger tribute_ledger;
+	mutable std::shared_mutex tribute_mutex;
+	std::shared_ptr<renderer::RenderFactory> render_factory;
+	std::unordered_map<uint64_t, ActiveProjectile> active_projectiles;
+	uint64_t next_projectile_id = 1;
+	mutable std::shared_mutex projectile_mutex;
 
 	/**
 	 * TODO: Only for testing

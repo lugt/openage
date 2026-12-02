@@ -160,6 +160,15 @@ MissionPack read_mission_pack(const std::string &dir) {
 		MissionPlayerDefinition pd;
 		pd.player_id = p.at("PlayerDefinition.player_id").as_int();
 		pd.name = p.at("PlayerDefinition.name").as_string();
+		if (pack.source == "standard-game") {
+			for (const auto &resource : p.at("PlayerDefinition.starting_resources").as_array()) {
+				const auto &pair = resource.as_array();
+				if (pair.size() != 2 or pair[1].as_int() < 0) {
+					throw MissionPackError{"Invalid starting resource for player " + pd.name};
+				}
+				pd.starting_resources.emplace_back(pair[0].as_string(), pair[1].as_int());
+			}
+		}
 		pack.players.push_back(std::move(pd));
 	}
 

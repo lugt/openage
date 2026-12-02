@@ -31,6 +31,19 @@ These checks also run before any golden update.
 This codec covers the synthetic scenario domain; it does not yet persist arbitrary production components, nyan views, terrain or queued production events.
 New command sources can implement the same interface; original AoE replay formats and network transport are outside this implementation.
 
+The live `.oasave` writer publishes a replacement only after writing the complete file.
+
+## Native save files
+
+Run `bin/run dump-save FILE.oasave` to print the section directory and save records, or add `--output FILE.txt` to write the UTF-8 text to a file.
+The command also prints existing `OPENAGE_SAVE_V1` and `OPENAGE_SAVE_V2` text files.
+The binary format is specified in [Native save container](game_simulation/save_container.md).
+Live saves capture the fixed-point time of the last completed event batch.
+They include each producer's FIFO jobs, paid costs, reserved population, active job timing and completion tokens.
+Loading remaps producers to the recreated entities and schedules completion events in saved order at the same offsets from the load point.
+The loader requires the corresponding game setup to be initialized.
+If a removed producer still has paid jobs, wait until its pending completion processes the refunds before saving.
+
 ## Render recording
 
 `openage.renderer.recording` exports an opt-in `RecordingRenderer`, `RecordingCommand` and CPU `RecordingUniformInput`.

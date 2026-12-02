@@ -129,6 +129,9 @@ public:
 	 */
 	void set_motion(int x, int y);
 
+	/** Cancel both the gameplay selection gesture and its HUD preview. */
+	void cancel_selection();
+
 	/**
 	 * Process an input event from the Qt window management.
 	 *

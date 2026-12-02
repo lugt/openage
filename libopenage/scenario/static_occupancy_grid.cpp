@@ -96,14 +96,15 @@ void StaticOccupancyGrid::release(entity_id_t entity) {
 
 TerrainNavigationGrid::TerrainNavigationGrid(
 	const std::shared_ptr<StaticOccupancyGrid> &static_occ,
-	const std::shared_ptr<Terrain> &terrain) :
+	const std::shared_ptr<Terrain> &terrain,
+	const std::string &path_type) :
 	occ_{static_occ} {
 	if (not terrain) {
 		return;
 	}
 	this->width_ = terrain->get_size()[0];
 	this->height_ = terrain->get_size()[1];
-	this->land_costs_.assign(this->width_ * this->height_, path::COST_IMPASSABLE);
+	this->terrain_costs_.assign(this->width_ * this->height_, path::COST_IMPASSABLE);
 	std::unordered_map<nyan::fqon_t, uint8_t> terrain_costs;
 	for (const auto &chunk : terrain->get_chunks()) {
 		const auto extent = chunk->get_size();
@@ -111,16 +112,17 @@ TerrainNavigationGrid::TerrainNavigationGrid(
 		for (size_t y = 0; y < extent[1]; ++y) {
 			for (size_t x = 0; x < extent[0]; ++x) {
 				const auto &tile = chunk->get_tile(y * extent[0] + x);
-				auto [it, inserted] = terrain_costs.try_emplace(tile.terrain.get_name(), path::COST_MIN);
+				auto [it, inserted] = terrain_costs.try_emplace(
+					tile.terrain.get_name(), path_type.empty() ? path::COST_MIN : path::COST_IMPASSABLE);
 				if (inserted) {
 					for (const auto &[mode, cost] : api::APITerrain::get_path_costs(tile.terrain)) {
-						if (mode.ends_with(".Land")) {
+						if (path_type.empty() ? mode.ends_with(".Land") : mode == path_type) {
 							it->second = std::clamp(cost, int{path::COST_MIN}, int{path::COST_IMPASSABLE});
 							break;
 						}
 					}
 				}
-				this->land_costs_[(offset.se + y) * this->width_ + offset.ne + x] = it->second;
+				this->terrain_costs_[(offset.se + y) * this->width_ + offset.ne + x] = it->second;
 			}
 		}
 	}
@@ -132,18 +134,31 @@ bool TerrainNavigationGrid::is_walkable(CellPosition cell) const {
 }
 
 
+bool TerrainNavigationGrid::is_terrain_walkable(CellPosition cell) const {
+	if (cell.x < 0 or cell.y < 0
+	    or static_cast<size_t>(cell.x) >= this->width_
+	    or static_cast<size_t>(cell.y) >= this->height_) {
+		return false;
+	}
+	if (this->terrain_costs_.empty()) {
+		return true;
+	}
+	return this->terrain_costs_[cell.y * this->width_ + cell.x] < path::COST_IMPASSABLE;
+}
+
+
 double TerrainNavigationGrid::cost(CellPosition cell) const {
 	if (not occ_ || occ_->is_blocked(cell)) {
 		return 1.0e9;
 	}
-	if (this->land_costs_.empty()) {
+	if (this->terrain_costs_.empty()) {
 		return path::COST_MIN;
 	}
 	if (cell.x < 0 or cell.y < 0
 	    or static_cast<size_t>(cell.x) >= this->width_ || static_cast<size_t>(cell.y) >= this->height_) {
 		return 1.0e9;
 	}
-	const auto terrain_cost = this->land_costs_[cell.y * this->width_ + cell.x];
+	const auto terrain_cost = this->terrain_costs_[cell.y * this->width_ + cell.x];
 	return terrain_cost == path::COST_IMPASSABLE ? 1.0e9 : terrain_cost;
 }
 

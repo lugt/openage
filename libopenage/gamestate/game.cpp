@@ -132,6 +132,7 @@ const std::shared_ptr<GameState> &Game::get_state() const {
 void Game::attach_renderer(const std::shared_ptr<renderer::RenderFactory> &render_factory) {
 	this->universe->attach_renderer(render_factory);
 	this->state->get_map()->get_terrain()->attach_renderer(render_factory);
+	this->state->attach_renderer(render_factory);
 }
 
 void Game::load_data(const std::shared_ptr<assets::ModManager> &mod_manager) {

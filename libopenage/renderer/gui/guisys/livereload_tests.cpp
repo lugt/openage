@@ -16,6 +16,8 @@ module;
 #include <QTemporaryDir>
 #include <QWheelEvent>
 
+#include "input/controller/hud/binding_context.h"
+#include "input/controller/hud/controller.h"
 #include "renderer/gui/guisys/private/livereload/recursive_directory_watcher_worker.h"
 #include "renderer/gui/guisys/public/gui_application.h"
 #include "renderer/gui/guisys/public/gui_engine.h"
@@ -50,7 +52,14 @@ void native_input() {
 Item {
     objectName: "inputRoot"
     property int clicks: 0
-    MouseArea { x: 40; y: 40; width: 120; height: 40; onClicked: parent.clicks++ }
+    property bool hideButtonOnPress: false
+    property bool buttonHidden: false
+    MouseArea {
+        x: 40; y: 40; width: 120; height: 40
+        visible: !parent.buttonHidden
+        onPressed: if (parent.hideButtonOnPress) parent.buttonHidden = true
+        onClicked: parent.clicks++
+    }
     TextInput { objectName: "chat"; x: 40; y: 120; width: 200; height: 40 }
 })";
 	TESTEQUALS(source.write(qml), qml.size());
@@ -63,7 +72,15 @@ Item {
 	int game_wheels = 0;
 	int leave_events = 0;
 	int deactivate_events = 0;
+	auto hud = std::make_shared<openage::input::hud::Controller>();
+	auto hud_context = std::make_shared<openage::input::hud::BindingContext>();
+	openage::input::hud::setup_defaults(hud_context);
+	auto forward_to_hud = [&](const QMouseEvent &event) {
+		const auto p = event.position().toPoint();
+		hud->process({openage::input::Event{event}, {p.x(), p.y()}, {0, 0}, {}}, hud_context);
+	};
 	window->add_mouse_button_callback([&](const QMouseEvent &event) {
+		forward_to_hud(event);
 		if (event.type() == QEvent::MouseButtonPress) {
 			++game_presses;
 		}
@@ -71,8 +88,9 @@ Item {
 			++game_releases;
 		}
 	});
-	window->add_mouse_move_callback([&game_moves](const QMouseEvent &) {
+	window->add_mouse_move_callback([&](const QMouseEvent &event) {
 		++game_moves;
+		forward_to_hud(event);
 	});
 	window->add_mouse_wheel_callback([&game_wheels](const QWheelEvent &) {
 		++game_wheels;
@@ -86,7 +104,7 @@ Item {
 		}
 	});
 	window->add_key_callback([&game_key_releases](const QKeyEvent &event) {
-		if (event.type() == QEvent::KeyRelease) {
+		if (event.type() == QEvent::KeyRelease and event.key() == Qt::Key_W) {
 			++game_key_releases;
 		}
 	});
@@ -107,19 +125,47 @@ Item {
 	TESTEQUALS(game_presses, 0);
 	TESTEQUALS(game_releases, 0);
 
-	// Drag outside QML controls: press, move, and release must all reach game callbacks.
 	const QPointF empty_point{400, 300};
+	const QPointF drift_point{401, 301};
 	const QPointF drag_point{460, 360};
-	QMouseEvent map_press{QEvent::MouseButtonPress, empty_point, window->get_qt_window()->mapToGlobal(empty_point), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-	QCoreApplication::sendEvent(window->get_qt_window().get(), &map_press);
-	QMouseEvent map_move{QEvent::MouseMove, drag_point, window->get_qt_window()->mapToGlobal(drag_point), Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
-	QCoreApplication::sendEvent(window->get_qt_window().get(), &map_move);
-	QMouseEvent map_release{QEvent::MouseButtonRelease, drag_point, window->get_qt_window()->mapToGlobal(drag_point), Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
-	QCoreApplication::sendEvent(window->get_qt_window().get(), &map_release);
-	window->update();
+	auto send_mouse = [&](QEvent::Type type, const QPointF &point, Qt::MouseButton button, Qt::MouseButtons buttons) {
+		QMouseEvent event{type, point, window->get_qt_window()->mapToGlobal(point), button, buttons, Qt::NoModifier};
+		QCoreApplication::sendEvent(window->get_qt_window().get(), &event);
+		window->update();
+	};
+
+	// Closing a control on press must not send its release through to the world.
+	root->setProperty("hideButtonOnPress", true);
+	send_mouse(QEvent::MouseButtonPress, button_point, Qt::LeftButton, Qt::LeftButton);
+	send_mouse(QEvent::MouseButtonRelease, empty_point, Qt::LeftButton, Qt::NoButton);
+	TESTEQUALS(game_presses, 0);
+	TESTEQUALS(game_releases, 0);
+	root->setProperty("hideButtonOnPress", false);
+	root->setProperty("buttonHidden", false);
+
+	// A click with cursor jitter reaches the map without a selection box.
+	send_mouse(QEvent::MouseButtonPress, empty_point, Qt::LeftButton, Qt::LeftButton);
+	TESTEQUALS(hud->get_drag_entity() == nullptr, true);
+	send_mouse(QEvent::MouseMove, drift_point, Qt::NoButton, Qt::LeftButton);
+	TESTEQUALS(hud->get_drag_entity() == nullptr, true);
+	send_mouse(QEvent::MouseButtonRelease, drift_point, Qt::LeftButton, Qt::NoButton);
 	TESTEQUALS(game_presses, 1);
-	TESTEQUALS(game_moves >= 1, true);
 	TESTEQUALS(game_releases, 1);
+
+	// A map drag may end on a HUD control without clicking the control.
+	send_mouse(QEvent::MouseButtonPress, empty_point, Qt::LeftButton, Qt::LeftButton);
+	send_mouse(QEvent::MouseMove, drag_point, Qt::NoButton, Qt::LeftButton);
+	TESTEQUALS(hud->get_drag_entity() != nullptr, true);
+	send_mouse(QEvent::MouseMove, button_point, Qt::NoButton, Qt::LeftButton);
+	send_mouse(QEvent::MouseButtonRelease, button_point, Qt::LeftButton, Qt::NoButton);
+	TESTEQUALS(root->property("clicks").toInt(), 1);
+	TESTEQUALS(game_presses, 2);
+	TESTEQUALS(game_moves >= 2, true);
+	TESTEQUALS(game_releases, 2);
+	TESTEQUALS(hud->get_drag_entity() == nullptr, true);
+
+	send_mouse(QEvent::MouseMove, empty_point, Qt::NoButton, Qt::NoButton);
+	TESTEQUALS(hud->get_drag_entity() == nullptr, true);
 
 	auto *chat = root->findChild<QQuickItem *>("chat");
 	TESTEQUALS(chat != nullptr, true);

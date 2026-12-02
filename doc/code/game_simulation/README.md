@@ -69,3 +69,40 @@ See [Player scores](scoring.md) for the original resource-value formula, event a
 ## Computer players
 
 See [Computer player design](ai.md) for researched references, difficulty and action limits, economy coordination and AI golden contracts.
+
+## Building placement
+
+Choose a building from a villager's command panel or press its command-grid shortcut to enter placement mode.
+A translucent sprite follows the cursor and snaps to the same tile anchor used by the construction order.
+Press **R** to turn the placement angle by 90 degrees, then left-click to start construction.
+Sprites with directional artwork show the selected facing.
+Press Escape or right-click to cancel placement.
+
+## Water travel and transport
+
+Land and water units follow their respective navigation grids; both can cross passable shallows.
+Place docks on a shoreline with access to open water.
+Fishing ships collect fish and can build fishing traps on water.
+Right-click a friendly transport with selected land units to board, then choose **Unload passengers** and click a landing site.
+Passengers travel with the transport and die if it sinks.
+Island discovery follows each player's explored tiles.
+
+## Trade, tribute and resignation
+
+Select a completed market to buy or sell food, wood or stone in lots of 100.
+The shared market price changes after each exchange, and the displayed quotes include the player's fee.
+Right-click another player's matching trade post with a trade cart or trade cog to set up a return route that earns gold at the home post.
+Open the diplomacy panel from **Diplomacy** in the upper-right corner of the game.
+The panel starts closed and closes again with the same button or Escape.
+**Ally**, **Neutral**, and **Enemy** set your units' and buildings' stance towards the selected player.
+Each player controls their own outgoing stances.
+Trading requires a mutual alliance, as does sharing sight when the scenario enables allied vision.
+Use **Tribute** in the diplomacy panel to send resources to another player after completing a market.
+The same tribute event serves human and computer players and records the sender, recipient, amount and tax.
+See [autonomous commerce](ai.md#autonomous-commerce-and-resignation) for computer-player behavior.
+In chat, `/market <buy|sell> <food|wood|stone> [lots]` submits an exchange, and `/tribute <player-id> <food|wood|gold|stone> <amount>` sends an arbitrary amount.
+Campaign triggers can apply scripted tribute and check tribute totals.
+Confirm **Resign** in the game menu or enter `/resign confirm` to end control, cancel production and remove the player's entities.
+The local player can continue watching after resigning.
+Save files preserve both directions of diplomacy, market prices, tribute history, trade routes and cargo, player status and passengers aboard transports.
+Earlier saves load with default market prices and empty tribute and trade records.

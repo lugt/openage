@@ -18,6 +18,7 @@
 #include "gamestate/component/internal/position.h"
 #include "gamestate/component/types.h"
 #include "gamestate/entity_factory.h"
+#include "gamestate/event/send_command.h"
 #include "gamestate/game.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/game_state.h"
@@ -32,6 +33,7 @@
 #include "time/time_loop.h"
 
 import nyan;
+import openage.gamestate.commerce;
 
 
 namespace openage::gamestate {
@@ -397,7 +399,8 @@ ChatCommandResult ChatConsole::try_execute_debug_command(const std::string &trim
 			true, true, false,
 			"Commands: /status, /speed <x>, /give <food|wood|gold|stone|all> <n>, "
 			"/spawn <unit> [x y] [player], /kill <id>, /entities [player], /fog <on|off|reveal>, "
-			"/victory, /cheats <on|off>, /clear | Python: py <code> | AoE2 Cheats: marco, polo, aegis, "
+			"/market <buy|sell> <food|wood|stone> [lots], /tribute <player-id> <resource> <amount>, "
+			"/resign confirm, /victory, /cheats <on|off>, /clear | Python: py <code> | AoE2 Cheats: marco, polo, aegis, "
 			"lumberjack, robin hood, rock on, cheese steak jimmy's, ninjaconnor, how do you turn this on, i r winner, black death"};
 	}
 	if (cmd == "/clear") {
@@ -411,6 +414,48 @@ ChatCommandResult ChatConsole::try_execute_debug_command(const std::string &trim
 	}
 	if (not state) {
 		return {true, true, true, "GameState is not initialized."};
+	}
+	auto parse_integer = [](const std::string &token, auto &value) {
+		const auto end = token.data() + token.size();
+		const auto [ptr, error] = std::from_chars(token.data(), end, value);
+		return error == std::errc{} and ptr == end;
+	};
+	const auto &loop = this->sim.get_event_loop();
+	const auto &commander = this->sim.get_commander();
+	if (cmd == "/market") {
+		int64_t lots = 1;
+		if (tokens.size() < 3 or tokens.size() > 4
+		    or (tokens[1] != "buy" and tokens[1] != "sell")
+		    or not commerce::commodity_from_string(tokens[2])
+		    or (tokens.size() == 4 and (not parse_integer(tokens[3], lots) or lots <= 0))) {
+			return {true, true, true, "Usage: /market <buy|sell> <food|wood|stone> [lots]"};
+		}
+		loop->create_event("game.market_exchange", commander, state, now, {
+			{"player", sender}, {"buy", tokens[1] == "buy"}, {"commodity", tokens[2]}, {"lots", lots},
+		});
+		return {true, true, false, "Market order submitted."};
+	}
+	if (cmd == "/tribute") {
+		player_id_t receiver{};
+		int64_t amount{};
+		if (tokens.size() != 4 or not parse_integer(tokens[1], receiver)
+		    or not parse_integer(tokens[3], amount) or amount <= 0
+		    or not state->get_players().contains(receiver) or receiver == sender) {
+			return {true, true, true, "Usage: /tribute <player-id> <food|wood|gold|stone> <amount>"};
+		}
+		loop->create_event("game.tribute", commander, state, now, {
+			{"sender", sender}, {"receiver", receiver}, {"resource", tokens[2]}, {"amount", amount},
+		});
+		return {true, true, false, "Tribute order submitted."};
+	}
+	if (cmd == "/resign") {
+		if (tokens.size() != 2 or tokens[1] != "confirm") {
+			return {true, true, true, "Type /resign confirm to resign."};
+		}
+		loop->create_event("game.resign", commander, state, now, {
+			{"player", sender}, {"reason", std::string{"player_resigned"}},
+		});
+		return {true, true, false, "Resignation submitted."};
 	}
 	if (cmd == "/status") {
 		const auto eco = state->player_economy(sender);

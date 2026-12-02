@@ -45,13 +45,15 @@ public:
 
 	const std::vector<ObjectiveView> &objectives() const { return this->objectives_; }
 
-	/// Reason string the runtime recorded on declare_victory().
+	/// Reason string the runtime recorded on declare_victory() / declare_defeat().
 	std::string victory_reason() const { return this->victory_reason_; }
+	std::string defeat_reason() const { return this->defeat_reason_; }
 
 private:
 	std::string lifecycle_{"RUNNING"};
 	std::vector<ObjectiveView> objectives_;
 	std::string victory_reason_;
+	std::string defeat_reason_;
 };
 
 

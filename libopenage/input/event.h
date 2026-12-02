@@ -16,6 +16,9 @@
 namespace openage {
 namespace input {
 
+/** Whether movement from a left-button press reaches Qt's drag distance in logical pixels. */
+bool is_selection_drag(const coord::input &start, const coord::input &current);
+
 /**
  * Input classes.
  */

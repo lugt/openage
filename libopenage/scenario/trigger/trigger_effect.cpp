@@ -71,8 +71,9 @@ void ActivateTriggerEffect::enqueue(
 
 
 DeclareVictoryEffect::DeclareVictoryEffect(
-	const std::string &reason) :
-	reason_{reason} {}
+	const std::string &reason, bool defeat) :
+	reason_{reason},
+	defeat{defeat} {}
 
 
 void DeclareVictoryEffect::enqueue(
@@ -83,6 +84,7 @@ void DeclareVictoryEffect::enqueue(
 
 	openage::event::EventHandler::param_map::map_t params{
 		{"reason", this->reason_},
+		{"defeat", this->defeat},
 	};
 	loop->create_event("declare_victory", target, state, at, params);
 }
@@ -135,6 +137,8 @@ public:
 			gamestate::component::component_t::OWNERSHIP);
 		if (ownership and not entity->is_dead()) {
 			ownership->set_owner(time, owner);
+			game->invalidate_visibility();
+			game->invalidate_economies();
 			if (entity->has_component(gamestate::component::component_t::IDLE)) {
 				gamestate::system::Idle::idle(entity, time);
 			}
@@ -189,11 +193,11 @@ std::shared_ptr<TriggerEffect> make_trigger_effect(
 		return std::make_shared<ActivateTriggerEffect>(
 			ir.target_trigger_id);
 	}
-	if (ir.kind == "DeclareVictory") {
+	if (ir.kind == "DeclareVictory" or ir.kind == "DeclareDefeat") {
 		// The reason is in target_scenario_object_id by IR
 		// convention; the runtime treats it as a string.
 		return std::make_shared<DeclareVictoryEffect>(
-			ir.target_scenario_object_id);
+			ir.target_scenario_object_id, ir.kind == "DeclareDefeat");
 	}
 	log::log(MSG(warn) << "make_trigger_effect: unknown kind '"
 	                   << ir.kind << "'; returning nullptr");

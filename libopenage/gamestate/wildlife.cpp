@@ -384,6 +384,8 @@ void behavior() {
 	game->remove_game_entity(wolf->get_id());
 	system::Move::halt(sheep, game, time::time_t{4});
 	sheep->try_get_component_as<component::Ownership>(component_t::OWNERSHIP)->set_owner(time::time_t{4}, 0);
+	game->invalidate_visibility();
+	game->invalidate_economies();
 	const auto captured_at = point_at(sheep, time::time_t{4});
 	bool outside = false;
 	bool returned = false;

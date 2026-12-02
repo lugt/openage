@@ -2,7 +2,10 @@
 
 #pragma once
 
+#include <optional>
+
 #include <QObject>
+#include <QPointF>
 
 
 namespace openage::renderer {
@@ -27,10 +30,13 @@ public:
 	~WindowEventHandler() = default;
 
 	/**
-	 * Append a cloned event to the queue. Used when the window lets QML
-	 * handle input first and only queues events that QML did not accept.
+	 * Queue input for gameplay after Qt Quick has had a chance to accept it.
+	 * A button's release follows the recipient of its press.
 	 */
-	void enqueue(std::shared_ptr<QEvent> event);
+	void route_input(const QEvent &event, std::optional<QPointF> window_position = std::nullopt);
+
+	/** Last mouse position inside the window, including movement consumed by QML. */
+	std::optional<QPointF> get_pointer_position() const { return this->pointer_position; }
 
 	/**
 	 * Filter events of the window the filter is attached to and store them in the
@@ -60,6 +66,8 @@ public:
 private:
 	bool ignore_user_input;
 	bool queue_input_events;
+	Qt::MouseButtons game_buttons;
+	std::optional<QPointF> pointer_position;
 
 protected:
 	/**

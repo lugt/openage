@@ -122,6 +122,10 @@ public:
 		return this->lifecycle_ == MissionLifecycle::VICTORY;
 	}
 
+	bool is_defeat() const {
+		return this->lifecycle_ == MissionLifecycle::DEFEAT;
+	}
+
 	/**
 	 * Declare victory. The handler invokes this when a
 	 * DeclareVictoryEffect's event is delivered. The
@@ -131,6 +135,10 @@ public:
 	 * frozen.
 	 */
 	void declare_victory(const std::string &reason);
+	void declare_defeat(const std::string &reason);
+
+	/** Restore mission play when loading a save made before the local player resigned. */
+	void restore_before_resignation();
 
 	/**
 	 * Read the reason of the latest victory declaration.
@@ -138,6 +146,7 @@ public:
 	 * uses this to populate MissionCompletedEvent params.
 	 */
 	const std::string &victory_reason() const { return this->victory_reason_; }
+	const std::string &defeat_reason() const { return this->defeat_reason_; }
 
 	// --- Change notification (P4.4A) ------------------------------------
 
@@ -151,6 +160,10 @@ public:
 	 */
 	void set_victory_listener(std::function<void(const std::string &reason)> cb) {
 		this->victory_listener_ = std::move(cb);
+	}
+
+	void set_defeat_listener(std::function<void(const std::string &reason)> cb) {
+		this->defeat_listener_ = std::move(cb);
 	}
 
 	void notify_progress() {
@@ -167,8 +180,10 @@ private:
 	std::unordered_map<std::string, ObjectiveState> objectives_;
 	MissionLifecycle lifecycle_{MissionLifecycle::RUNNING};
 	std::string victory_reason_;
+	std::string defeat_reason_;
     std::string instruction_;
 	std::function<void(const std::string &reason)> victory_listener_;
+	std::function<void(const std::string &reason)> defeat_listener_;
 	std::function<void()> objective_listener_;
 };
 

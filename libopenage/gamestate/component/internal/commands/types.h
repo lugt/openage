@@ -23,6 +23,9 @@ enum class command_t {
 	TRAIN,
 	ATTACK,
 	HEAL,
+	EMBARK,
+	DISEMBARK,
+	TRADE,
 };
 
 } // namespace openage::gamestate::component::command

@@ -2,6 +2,8 @@
 
 #include "testing.h"
 
+#include <QTemporaryDir>
+
 #include "testlist.h"
 
 import openage.presenter.tests;
@@ -10,6 +12,9 @@ import openage.gamestate.movement_tests;
 import openage.testing.snapshot;
 import openage.gamestate.score;
 import openage.gamestate.ai;
+import openage.gamestate.commerce;
+import openage.gamestate.island_map;
+import openage.gamestate.naval;
 import openage.gamestate.wildlife;
 
 namespace openage {
@@ -44,6 +49,42 @@ void ai_action_limits() {
 	gamestate::ai::tests::action_limits();
 }
 
+void ai_historical_hd_policies() {
+	gamestate::ai::tests::historical_hd_policies();
+}
+
+void ai_telemetry_and_spatial() {
+	gamestate::ai::tests::telemetry_and_spatial();
+}
+
+void ai_observation_cache() {
+	gamestate::ai::tests::observation_cache();
+}
+
+void ai_escrow_invariants() {
+	gamestate::ai::tests::escrow_invariants();
+}
+
+void ai_gatherer_ratio() {
+	gamestate::ai::tests::gatherer_ratio();
+}
+
+void ai_threat_and_force() {
+	gamestate::ai::tests::threat_and_force();
+}
+
+void ai_build_scheduler() {
+	gamestate::ai::tests::build_scheduler();
+}
+
+void ai_mission_director() {
+	gamestate::ai::tests::mission_director();
+}
+
+void ranged_projectile_hit_dodge_and_ai() {
+	gamestate::ai::tests::ranged_projectile_hit_dodge_and_ai();
+}
+
 void wildlife_neighbors() {
 	gamestate::wildlife::tests::neighbors();
 }
@@ -64,6 +105,44 @@ void movement_replanning() {
 	gamestate::tests::movement_replanning();
 }
 
+void pathfinding_octile_and_smoothing() {
+	gamestate::tests::pathfinding_octile_and_smoothing();
+}
+
+void tree_felling_and_wood_techs() {
+	gamestate::tests::tree_felling_and_wood_techs();
+}
+
+void work_approach_front_distance_and_slots() {
+	gamestate::tests::work_approach_front_distance_and_slots();
+}
+
+void dynamic_dropoff_selection() {
+	gamestate::tests::dynamic_dropoff_selection();
+}
+
+void island_topology_and_detection() {
+	gamestate::island_map::tests::topology_and_detection();
+}
+
+void water_dock_fishing_and_transport() {
+	gamestate::naval::tests::water_dock_fishing_and_transport();
+}
+
+void market_trade_tribute_and_resign() {
+	const QTemporaryDir save_dir;
+	TESTEQUALS(save_dir.isValid(), true);
+	gamestate::commerce::tests::market_trade_tribute_and_resign(save_dir.filePath("production.oasave").toStdString());
+}
+
+void ai_autonomous_commerce() {
+	gamestate::ai::tests::autonomous_commerce();
+}
+
+void apply_discrete_effect_skips_non_live() {
+	gamestate::tests::apply_discrete_effect_skips_non_live();
+}
+
 
 void automation_input() {
 	presenter::tests::automation_input();
@@ -72,6 +151,11 @@ void automation_input() {
 
 void input_edge_cases() {
 	presenter::tests::input_edge_cases();
+}
+
+
+void mouse_selection_regression() {
+	presenter::tests::mouse_selection_regression();
 }
 
 

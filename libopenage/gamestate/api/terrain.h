@@ -4,6 +4,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <nyan/config.h>
 
@@ -43,6 +44,9 @@ public:
 	 * @return Path costs for the cost fields of the pathfinder.
 	 */
 	static const std::unordered_map<nyan::fqon_t, int> get_path_costs(const nyan::Object &terrain);
+
+	/** Get the nyan Terrain.types tags for classification (Land, Water, Shallow, Beach, Ice). */
+	static std::unordered_set<nyan::fqon_t> get_terrain_types(const nyan::Object &terrain);
 };
 
 } // namespace openage::gamestate::api

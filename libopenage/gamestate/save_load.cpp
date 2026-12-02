@@ -3,18 +3,27 @@
 #include "save_load.h"
 
 #include <algorithm>
+#include <bit>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
-#include <map>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
+#include <locale>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <QSaveFile>
+
 #include "coord/phys.h"
 #include "error/error.h"
+#include "event/event.h"
 #include "event/event_loop.h"
 #include "gamestate/component/api/build.h"
 #include "gamestate/component/api/live.h"
@@ -23,6 +32,8 @@
 #include "gamestate/component/internal/position.h"
 #include "gamestate/component/types.h"
 #include "gamestate/entity_factory.h"
+#include "gamestate/event/economy_action.h"
+#include "gamestate/event/send_command.h"
 #include "gamestate/game.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/game_state.h"
@@ -31,9 +42,15 @@
 #include "gamestate/player.h"
 #include "gamestate/simulation.h"
 #include "log/log.h"
+#include "scenario/dynamic_occupancy.h"
+#include "scenario/trigger/trigger_runtime.h"
+#include "testing/testing.h"
 #include "time/clock.h"
 #include "time/time_loop.h"
 #include "util/path.h"
+
+import openage.gamestate.commerce;
+import openage.gamestate.save_container;
 
 
 namespace openage::gamestate {
@@ -41,6 +58,14 @@ namespace openage::gamestate {
 namespace {
 
 const nyan::fqon_t ATTR_HEALTH = "de2_base.data.util.attribute.types.Health";
+constexpr std::string_view SAVE_VERSION = "OPENAGE_SAVE_V2";
+using ProductionCheckpoint = event::EconomyActionHandler::Checkpoint;
+
+struct ProductionCompletion {
+	entity_id_t actor;
+	time::time_t at;
+	uint64_t token = 0;
+};
 
 std::string escape_field(std::string_view input) {
 	std::string out;
@@ -106,6 +131,277 @@ std::vector<std::string> split_pipe(std::string_view line) {
 	return fields;
 }
 
+template <typename T>
+T parse_integer(std::string_view text) {
+	T value{};
+	const auto end = text.data() + text.size();
+	const auto result = std::from_chars(text.data(), end, value);
+	ENSURE(result.ec == std::errc{} and result.ptr == end, "Invalid save integer: " << text);
+	return value;
+}
+
+double parse_decimal(const std::string &text) {
+	std::istringstream in{text};
+	in.imbue(std::locale::classic());
+	double value{};
+	ENSURE((in >> std::noskipws >> value) and in.eof() and std::isfinite(value), "Invalid save decimal: " << text);
+	return value;
+}
+
+struct RecordSchema {
+	std::string_view section;
+	uint16_t id;
+	std::string_view name;
+	std::string_view types;
+};
+
+// Keep these record and field IDs stable when extending a section.
+constexpr RecordSchema schemas[]{
+	{"META", 1, SAVE_VERSION, "iduuuu"},
+	{"PLAY", 1, "PLAYER", "us"},
+	{"PLAY", 2, "PLAYER_STATUS", "uids"},
+	{"PLAY", 3, "SCORE", "uii"},
+	{"PLAY", 4, "RES", "usi"},
+	{"PLAY", 5, "TECH", "us"},
+	{"PLAY", 6, "DIPLO", "uui"},
+	{"VISI", 1, "EXPLORED", "uuus"},
+	{"ENTS", 1, "ENTITY", "sudddiiuus"},
+	{"ECON", 1, "MARKET", "iii"},
+	{"ECON", 2, "TRIBUTE", "uusiid"},
+	{"ECON", 3, "TRADE_PROFIT", "ui"},
+	{"ECON", 4, "TRADE_ROUTE", "uuuiuu"},
+	{"PROD", 1, "PRODUCTION", "u"},
+	{"PROD", 2, "JOB", "uuuiidussdc"},
+	{"PROD", 3, "COMPLETION", "ui"},
+};
+
+constexpr std::string_view sections[]{"META", "PLAY", "VISI", "ENTS", "ECON", "PROD"};
+
+std::string encode_field(char type, const std::string &value) {
+	std::string bytes;
+	if (type == 'u') {
+		save_container::write_integer(bytes, parse_integer<uint64_t>(value));
+	}
+	else if (type == 'i') {
+		save_container::write_integer(bytes, parse_integer<int64_t>(value));
+	}
+	else if (type == 'd') {
+		save_container::write_integer(bytes, std::bit_cast<uint64_t>(parse_decimal(value)));
+	}
+	else {
+		return value;
+	}
+	return bytes;
+}
+
+void print_field(std::ostream &out, char type, std::string_view bytes) {
+	if (type == 'c') {
+		while (not bytes.empty()) {
+			const auto size = save_container::read_integer<uint32_t>(bytes);
+			const auto resource = save_container::take(bytes, size);
+			out << '|' << escape_field(resource) << '|' << save_container::read_integer<int64_t>(bytes);
+		}
+		return;
+	}
+	out << '|';
+	if (type == 's') {
+		out << escape_field(bytes);
+		return;
+	}
+	ENSURE(bytes.size() == 8, "Invalid numeric save field size");
+	if (type == 'i') {
+		out << save_container::read_integer<int64_t>(bytes);
+	}
+	else {
+		const auto bits = save_container::read_integer<uint64_t>(bytes);
+		if (type == 'u') {
+			out << bits;
+		}
+		else {
+			const auto value = std::bit_cast<double>(bits);
+			ENSURE(std::isfinite(value), "Invalid floating-point save field");
+			out << value;
+		}
+	}
+}
+
+std::string pack_snapshot(std::string text) {
+	std::vector<save_container::Section> payloads;
+	for (const auto tag : sections) {
+		payloads.push_back({std::string{tag}, {}});
+	}
+	std::istringstream in{std::move(text)};
+	for (std::string line; std::getline(in, line);) {
+		auto fields = split_pipe(line);
+		const auto schema = std::ranges::find(schemas, fields.front(), &RecordSchema::name);
+		ENSURE(schema != std::end(schemas), "Unknown save record " << fields.front());
+		if (schema->name == "JOB") {
+			constexpr size_t cost_index = 11;
+			ENSURE(fields.size() >= cost_index and (fields.size() - cost_index) % 2 == 0, "Invalid production costs");
+			std::string costs;
+			for (size_t i = cost_index; i < fields.size(); i += 2) {
+				ENSURE(fields[i].size() <= std::numeric_limits<uint32_t>::max(), "Production resource name is too long");
+				save_container::write_integer(costs, static_cast<uint32_t>(fields[i].size()));
+				costs += fields[i];
+				save_container::write_integer(costs, parse_integer<int64_t>(fields[i + 1]));
+			}
+			fields.resize(cost_index);
+			fields.push_back(std::move(costs));
+		}
+		ENSURE(fields.size() == schema->types.size() + 1, "Unexpected field count for " << schema->name);
+		std::string record;
+		for (size_t i = 0; i < schema->types.size(); ++i) {
+			save_container::write_item(record, static_cast<uint16_t>(i + 1), save_container::required,
+			                           encode_field(schema->types[i], fields[i + 1]));
+		}
+		const auto section = std::ranges::find(payloads, schema->section, &save_container::Section::tag);
+		save_container::write_item(section->data, schema->id, save_container::required, record);
+	}
+	return save_container::encode(payloads);
+}
+
+void unpack_section(std::ostream &out, std::istream &in, const save_container::Entry &entry, bool inspect) {
+	const auto section = save_container::read_section(in, entry);
+	const bool known = std::ranges::find(sections, entry.tag) != std::end(sections)
+	                and entry.version == save_container::section_version;
+	const bool required = entry.flags & save_container::required;
+	ENSURE(inspect or (known and entry.flags == save_container::required) or (not known and not required),
+	       "Unsupported required save section " << entry.tag << " version " << entry.version);
+	if (inspect) {
+		out << "# [" << entry.tag << "] version=" << entry.version << " offset=" << entry.offset
+		    << " bytes=" << entry.size << " required=" << required << '\n';
+	}
+	if (not known) {
+		return;
+	}
+	std::string_view records{section};
+	while (not records.empty()) {
+		auto record = save_container::read_item(records);
+		const auto schema = std::ranges::find_if(schemas, [&](const RecordSchema &candidate) {
+			return candidate.section == entry.tag and candidate.id == record.id;
+		});
+		if (schema == std::end(schemas)) {
+			ENSURE(inspect or not (record.flags & save_container::required), "Unsupported required save record " << record.id);
+			if (inspect) {
+				out << "# Unknown record " << record.id << " bytes=" << record.data.size() << '\n';
+			}
+			continue;
+		}
+		std::vector<std::optional<std::string_view>> fields(schema->types.size());
+		while (not record.data.empty()) {
+			const auto field = save_container::read_item(record.data);
+			if (field.id == 0 or field.id > fields.size()) {
+				ENSURE(inspect or not (field.flags & save_container::required), "Unsupported required save field " << field.id);
+				if (inspect) {
+					out << "# Unknown " << schema->name << " field " << field.id << " bytes=" << field.data.size() << '\n';
+				}
+				continue;
+			}
+			ENSURE(not fields[field.id - 1], "Duplicate save field " << field.id);
+			fields[field.id - 1] = field.data;
+		}
+		out << schema->name;
+		for (size_t i = 0; i < fields.size(); ++i) {
+			ENSURE(fields[i], "Missing field " << (i + 1) << " in " << schema->name);
+			print_field(out, schema->types[i], *fields[i]);
+		}
+		out << '\n';
+	}
+}
+
+std::string decode_snapshot(std::string_view bytes, bool inspect) {
+	std::istringstream in{std::string{bytes}};
+	const auto directory = save_container::read_directory(in);
+	std::ostringstream out;
+	out.imbue(std::locale::classic());
+	out << std::setprecision(std::numeric_limits<double>::max_digits10);
+	for (const auto tag : sections) {
+		const auto entry = std::ranges::find(directory, tag, &save_container::Entry::tag);
+		ENSURE(inspect or entry != directory.end(), "Missing save section " << tag);
+		if (entry != directory.end()) {
+			unpack_section(out, in, *entry, inspect);
+		}
+	}
+	for (const auto &entry : directory) {
+		if (std::ranges::find(sections, entry.tag) == std::end(sections)) {
+			unpack_section(out, in, entry, inspect);
+		}
+	}
+	return out.str();
+}
+
+time::time_t rebase_time(time::time_t at, time::time_t saved_at, time::time_t now) {
+	const auto value = at.get_raw_value();
+	const auto shift = (now - saved_at).get_raw_value();
+	ENSURE((shift >= 0 and value <= time::TIME_MAX.get_raw_value() - shift)
+	           or (shift < 0 and value >= time::TIME_MIN.get_raw_value() - shift),
+	       "Restored event time is outside the simulation time range");
+	return time::time_t::from_raw_value(value + shift);
+}
+
+void write_production(std::ostream &out, const ProductionCheckpoint &checkpoint,
+                      const openage::event::EventLoop &loop, const std::set<entity_id_t> &saved_entities) {
+	out << "PRODUCTION|" << checkpoint.next_token << '\n';
+	std::map<entity_id_t, uint64_t> active;
+	for (const auto &[actor, jobs] : checkpoint.jobs) {
+		if (jobs.empty()) {
+			continue;
+		}
+		ENSURE(saved_entities.contains(actor), "Cannot save production for removed entity " << actor);
+		active.emplace(actor, jobs.front().token);
+		for (const auto &job : jobs) {
+			out << "JOB|" << actor << '|' << job.owner << '|' << job.token << '|' << job.population << '|'
+			    << job.started_at.get_raw_value() << '|' << job.duration << '|' << static_cast<int>(job.option.kind)
+			    << '|' << escape_field(job.option.id) << '|' << escape_field(job.option.subject) << '|' << job.option.seconds;
+			for (const auto &[resource, amount] : job.option.cost) {
+				out << '|' << escape_field(resource) << '|' << amount;
+			}
+			out << '\n';
+		}
+	}
+	if (active.empty()) {
+		return;
+	}
+	for (const auto &scheduled : loop.get_queue().get_event_queue().get_sorted_events()) {
+		if (scheduled->get_eventhandler()->id() != "game.economy_action" or scheduled->get_entity().expired()) {
+			continue;
+		}
+		const auto &params = scheduled->get_params();
+		if (not params.get("finish", false)) {
+			continue;
+		}
+		const auto actor = params.get("actor", entity_id_t{});
+		const auto found = active.find(actor);
+		if (found != active.end() and params.get("token", uint64_t{}) == found->second) {
+			out << "COMPLETION|" << actor << '|' << scheduled->get_time().get_raw_value() << '\n';
+			active.erase(found);
+		}
+	}
+	ENSURE(active.empty(), "A production job is missing its scheduled completion");
+}
+
+void read_job(ProductionCheckpoint &checkpoint, const std::vector<std::string> &fields) {
+	ENSURE(fields.size() >= 11 and (fields.size() - 11) % 2 == 0, "Malformed production job");
+	const auto actor = parse_integer<entity_id_t>(fields[1]);
+	const auto kind = parse_integer<int>(fields[7]);
+	ENSURE(kind == static_cast<int>(ActionKind::Train) or kind == static_cast<int>(ActionKind::Research)
+	           or kind == static_cast<int>(ActionKind::Transform),
+	       "Invalid production action kind");
+	ActionOption option{static_cast<ActionKind>(kind), fields[8], fields[9], {}, parse_decimal(fields[10])};
+	for (size_t i = 11; i < fields.size(); i += 2) {
+		const auto amount = parse_integer<int64_t>(fields[i + 1]);
+		ENSURE(amount >= 0 and option.cost.emplace(fields[i], amount).second, "Invalid production cost");
+	}
+	checkpoint.jobs[actor].push_back({
+		parse_integer<player_id_t>(fields[2]),
+		std::move(option),
+		parse_integer<int64_t>(fields[4]),
+		time::time_t::from_raw_value(parse_integer<int64_t>(fields[5])),
+		parse_decimal(fields[6]),
+		parse_integer<uint64_t>(fields[3]),
+	});
+}
+
 } // namespace
 
 
@@ -119,21 +415,32 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 	}
 	const auto game = sim.get_game();
 	const auto state = game ? game->get_state() : nullptr;
-	if (not state) {
+	const auto loop = sim.get_event_loop();
+	const auto handler = sim.get_economy_handler();
+	if (not state or not loop or not handler) {
 		return {};
 	}
+	const auto checkpoint_lock = loop->lock_for_checkpoint();
 	const auto clock = sim.get_time_loop() ? sim.get_time_loop()->get_clock() : nullptr;
-	const time::time_t now = clock ? clock->get_time() : time::time_t{0};
+	const auto now = loop->checkpoint_time();
 
 	std::ostringstream out;
-	out << std::setprecision(10);
-	out << "OPENAGE_SAVE_V1|"
-	    << now.to_double() << "|"
+	out.imbue(std::locale::classic());
+	out << std::setprecision(std::numeric_limits<double>::max_digits10);
+	out << SAVE_VERSION << '|'
+	    << now.get_raw_value() << "|"
 	    << (clock ? clock->get_speed().to_double() : 1.0) << "|"
 	    << (state->is_fog_enabled() ? 1 : 0) << "|"
 	    << (state->is_reveal_map_cheat() ? 1 : 0) << "|"
 	    << (state->is_no_fog_cheat() ? 1 : 0) << "|"
 	    << (state->fast_actions() ? 1 : 0) << "\n";
+
+	const auto market = state->get_market_state();
+	out << "MARKET|" << market.food_price << "|" << market.wood_price << "|" << market.stone_price << "\n";
+	for (const auto &entry : state->get_tribute_ledger().history) {
+		out << "TRIBUTE|" << entry.sender << "|" << entry.receiver << "|" << escape_field(entry.resource)
+		    << "|" << entry.amount_received << "|" << entry.tax_paid << "|" << entry.at_seconds << "\n";
+	}
 
 	std::vector<player_id_t> player_ids;
 	for (const auto &[pid, _] : state->get_players()) {
@@ -145,6 +452,13 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 		Is_True(player != nullptr, ("GameSaveManager::serialize: player %u is null", pid));
 		out << "PLAYER|" << pid << "|" << escape_field(state->get_player_name(pid)) << "\n";
 
+		if (player->is_eliminated()) {
+			out << "PLAYER_STATUS|" << pid << "|" << static_cast<int>(player->status) << "|"
+			    << player->resigned_at.value_or(-1.0) << "|" << escape_field(player->defeat_reason) << "\n";
+		}
+		if (player->trade_profit > 0) {
+			out << "TRADE_PROFIT|" << pid << "|" << player->trade_profit << "\n";
+		}
 		out << "SCORE|" << pid << "|" << player->score_ledger.destroyed_value
 		    << "|" << player->score_ledger.research_value << "\n";
 		if (const auto visibility = state->visibility(pid)) {
@@ -189,6 +503,7 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 		}
 	}
 	std::ranges::sort(entity_ids);
+	std::set<entity_id_t> saved_entities;
 	for (entity_id_t eid : entity_ids) {
 		const auto &entity = state->get_game_entity(eid);
 		auto pos_comp = entity->try_get_component_as<component::Position>(component::component_t::POSITION);
@@ -196,6 +511,7 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 		if (not pos_comp or not own_comp) {
 			continue;
 		}
+		saved_entities.insert(eid);
 		const auto pos = pos_comp->get_positions().get(now);
 		const auto owner = own_comp->get_owners().get(now);
 		int64_t hp = -1;
@@ -211,20 +527,42 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 		out << "ENTITY|" << escape_field(entity->definition) << "|"
 		    << owner << "|"
 		    << pos.ne.to_double() << "|" << pos.se.to_double() << "|" << pos.up.to_double() << "|"
-		    << hp << "|" << build_progress << "|" << (entity->unpacked ? 1 : 0) << "\n";
+		    << hp << "|" << build_progress << "|" << (entity->unpacked ? 1 : 0)
+		    << "|" << eid << "|" << (entity->embarked_in ? std::to_string(*entity->embarked_in) : std::string{}) << "\n";
+		const auto &trade = entity->trade_state;
+		if (trade.active or trade.carried_gold > 0) {
+			out << "TRADE_ROUTE|" << eid << "|" << trade.home_post << "|" << trade.target_post
+			    << "|" << trade.carried_gold << "|" << trade.active << "|" << trade.returning << "\n";
+		}
 	}
-	return out.str();
+	write_production(out, handler->checkpoint(), *loop, saved_entities);
+	return pack_snapshot(std::move(out).str());
 }
 
+std::string dump_save(const std::string &snapshot) {
+	return decode_snapshot(snapshot, true);
+}
 
 bool GameSaveManager::deserialize(GameSimulation &sim,
-                                  const std::string &snapshot_text,
+                                  const std::string &snapshot,
                                   std::string *error_out) {
+	std::string snapshot_text;
+	try {
+		snapshot_text = snapshot.starts_with(save_container::magic) ? decode_snapshot(snapshot, false) : snapshot;
+	}
+	catch (const std::exception &ex) {
+		if (error_out) {
+			*error_out = ex.what();
+		}
+		return false;
+	}
 	const auto game = sim.get_game();
 	const auto state = game ? game->get_state() : nullptr;
 	const auto &factory = sim.get_entity_factory();
 	const auto &loop = sim.get_event_loop();
-	if (not state or not factory or not loop) {
+	const auto handler = sim.get_economy_handler();
+	const auto commander = sim.get_commander();
+	if (not state or not factory or not loop or not handler or not commander) {
 		if (error_out) {
 			*error_out = "GameSimulation is not initialized.";
 		}
@@ -235,7 +573,8 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		if (error_out) { *error_out = "Loading with active AI is unavailable until complete AI checkpoints are supported."; }
 		return false;
 	}
-	std::istringstream in{snapshot_text};
+	const auto checkpoint_lock = loop->lock_for_checkpoint();
+	std::istringstream in{std::move(snapshot_text)};
 	std::string line;
 	if (not std::getline(in, line)) {
 		if (error_out) {
@@ -244,7 +583,8 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		return false;
 	}
 	const auto header = split_pipe(line);
-	if (header.size() < 7 or header[0] != "OPENAGE_SAVE_V1") {
+	const bool legacy = header[0] == "OPENAGE_SAVE_V1";
+	if (header.size() != 7 or (not legacy and header[0] != SAVE_VERSION)) {
 		if (error_out) {
 			*error_out = "Unsupported or corrupted save header.";
 		}
@@ -260,6 +600,8 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		int64_t hp{-1};
 		int64_t build_progress{-1};
 		bool unpacked{false};
+		std::optional<entity_id_t> saved_id;
+		std::optional<entity_id_t> carrier;
 	};
 	struct ResRecord {
 		player_id_t pid{0};
@@ -280,6 +622,16 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		std::string name;
 	};
 
+	struct StatusRecord {
+		PlayerStatus status;
+		std::optional<double> resigned_at;
+		std::string reason;
+	};
+	std::map<player_id_t, StatusRecord> statuses;
+	std::map<player_id_t, int64_t> trade_profits;
+	std::map<entity_id_t, GameEntity::TradeState> trade_routes;
+	std::optional<MarketPriceState> market;
+	TributeLedger tribute;
 	std::map<player_id_t, ScoreLedger> score_records;
 	std::map<player_id_t, VisibilitySnapshot> exploration_records;
 	std::vector<PlayerNameRecord> player_names;
@@ -287,6 +639,23 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 	std::vector<TechRecord> tech_records;
 	std::vector<DiploRecord> diplo_records;
 	std::vector<EntityRecord> entity_records;
+	ProductionCheckpoint production;
+	std::vector<ProductionCompletion> completions;
+	bool has_production = false;
+	const auto now = loop->checkpoint_time();
+	time::time_t saved_at = now;
+	try {
+		if (not legacy) {
+			saved_at = time::time_t::from_raw_value(parse_integer<int64_t>(header[1]));
+			ENSURE(saved_at >= time::TIME_ZERO and now >= time::TIME_ZERO, "Invalid save timestamp");
+		}
+	}
+	catch (const std::exception &ex) {
+		if (error_out) {
+			*error_out = ex.what();
+		}
+		return false;
+	}
 
 	while (std::getline(in, line)) {
 		if (line.empty()) {
@@ -297,8 +666,101 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 			continue;
 		}
 		try {
-			if (f[0] == "PLAYER" and f.size() >= 3) {
+			if (not legacy and f[0] == "PRODUCTION") {
+				ENSURE(f.size() == 2 and not has_production, "Malformed or duplicate production checkpoint");
+				production.next_token = parse_integer<uint64_t>(f[1]);
+				has_production = true;
+			}
+			else if (not legacy and f[0] == "JOB") {
+				read_job(production, f);
+			}
+			else if (not legacy and f[0] == "COMPLETION") {
+				ENSURE(f.size() == 3, "Malformed production completion");
+				completions.push_back({parse_integer<entity_id_t>(f[1]),
+				                       time::time_t::from_raw_value(parse_integer<int64_t>(f[2]))});
+			}
+			else if (f[0] == "PLAYER" and f.size() >= 3) {
 				player_names.push_back({static_cast<player_id_t>(std::stoul(f[1])), f[2]});
+			}
+			else if (f[0] == "MARKET") {
+				MarketPriceState prices;
+				if (market or f.size() != 4) {
+					if (error_out) { *error_out = "Malformed or duplicate market record."; }
+					return false;
+				}
+				prices.food_price = std::stoll(f[1]);
+				prices.wood_price = std::stoll(f[2]);
+				prices.stone_price = std::stoll(f[3]);
+				const auto valid_price = [&prices](int64_t price) {
+					return price >= prices.min_price and price <= prices.max_price;
+				};
+				if (not valid_price(prices.food_price) or not valid_price(prices.wood_price)
+				    or not valid_price(prices.stone_price)) {
+					if (error_out) { *error_out = "Market price is out of range."; }
+					return false;
+				}
+				market = prices;
+			}
+			else if (f[0] == "PLAYER_STATUS") {
+				if (f.size() != 5) {
+					if (error_out) { *error_out = "Malformed player status record."; }
+					return false;
+				}
+				const auto pid = std::stoull(f[1]);
+				const auto status = std::stoi(f[2]);
+				const auto resigned_at = std::stod(f[3]);
+				if (not state->get_players().contains(pid) or state->get_player(pid)->is_gaia
+				    or (status != static_cast<int>(PlayerStatus::Resigned) and status != static_cast<int>(PlayerStatus::Defeated))
+				    or not std::isfinite(resigned_at) or statuses.contains(pid)) {
+					if (error_out) { *error_out = "Invalid or duplicate player status record."; }
+					return false;
+				}
+				statuses.emplace(pid, StatusRecord{
+					static_cast<PlayerStatus>(status),
+					resigned_at >= 0.0 ? std::optional{resigned_at} : std::nullopt,
+					f[4],
+				});
+			}
+			else if (f[0] == "TRADE_PROFIT") {
+				if (f.size() != 3) {
+					if (error_out) { *error_out = "Malformed trade profit record."; }
+					return false;
+				}
+				const auto pid = std::stoull(f[1]);
+				const auto profit = std::stoll(f[2]);
+				if (not state->get_players().contains(pid) or profit < 0 or not trade_profits.emplace(pid, profit).second) {
+					if (error_out) { *error_out = "Invalid or duplicate trade profit record."; }
+					return false;
+				}
+			}
+			else if (f[0] == "TRADE_ROUTE") {
+				if (f.size() != 7 or (f[5] != "0" and f[5] != "1") or (f[6] != "0" and f[6] != "1")) {
+					if (error_out) { *error_out = "Malformed trade route record."; }
+					return false;
+				}
+				const auto trader = std::stoull(f[1]);
+				const GameEntity::TradeState route{
+					f[5] == "1", 0, std::stoull(f[2]), std::stoull(f[3]), std::stoll(f[4]), f[6] == "1",
+				};
+				if (route.carried_gold < 0 or not trade_routes.emplace(trader, route).second) {
+					if (error_out) { *error_out = "Invalid or duplicate trade route record."; }
+					return false;
+				}
+			}
+			else if (f[0] == "TRIBUTE") {
+				if (f.size() != 7) {
+					if (error_out) { *error_out = "Malformed tribute record."; }
+					return false;
+				}
+				TributeRecord record{
+					std::stoull(f[1]), std::stoull(f[2]), f[3], std::stoll(f[4]), std::stoll(f[5]), std::stod(f[6]),
+				};
+				if (not state->get_players().contains(record.sender) or not state->get_players().contains(record.receiver)
+				    or record.amount_received <= 0 or record.tax_paid < 0 or not std::isfinite(record.at_seconds)) {
+					if (error_out) { *error_out = "Invalid tribute record."; }
+					return false;
+				}
+				tribute.history.push_back(std::move(record));
 			}
 			else if (f[0] == "SCORE" or f[0] == "EXPLORED") {
 				const bool score = f[0] == "SCORE";
@@ -352,7 +814,11 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 					std::stoi(f[3]),
 				});
 			}
-			else if (f[0] == "ENTITY" and f.size() >= 9) {
+			else if (f[0] == "ENTITY") {
+				if (f.size() != 9 and f.size() != 11) {
+					if (error_out) { *error_out = "Malformed entity record."; }
+					return false;
+				}
 				entity_records.push_back({
 					f[1],
 					static_cast<player_id_t>(std::stoul(f[2])),
@@ -362,6 +828,8 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 					std::stoll(f[6]),
 					std::stoll(f[7]),
 					std::stoi(f[8]) != 0,
+					f.size() >= 11 ? std::optional<entity_id_t>{std::stoull(f[9])} : std::nullopt,
+					f.size() >= 11 and not f[10].empty() ? std::optional<entity_id_t>{std::stoull(f[10])} : std::nullopt,
 				});
 			}
 		}
@@ -373,15 +841,141 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		}
 	}
 
-	const auto clock = sim.get_time_loop() ? sim.get_time_loop()->get_clock() : nullptr;
-	const time::time_t now = clock ? clock->get_time() : time::time_t{0};
+	std::map<entity_id_t, const EntityRecord *> saved_entities;
+	for (const auto &record : entity_records) {
+		if (record.saved_id and not saved_entities.emplace(*record.saved_id, &record).second) {
+			if (error_out) { *error_out = "Duplicate entity ID in save."; }
+			return false;
+		}
+	}
+	for (const auto &record : entity_records) {
+		if (not record.carrier) {
+			continue;
+		}
+		const auto carrier = saved_entities.find(*record.carrier);
+		if (not record.saved_id or carrier == saved_entities.end() or carrier->second == &record
+		    or carrier->second->carrier.has_value()) {
+			if (error_out) { *error_out = "Invalid transport passenger record."; }
+			return false;
+		}
+	}
+
+	for (const auto &[trader, route] : trade_routes) {
+		const auto found = saved_entities.find(trader);
+		if (found == saved_entities.end() or (route.active and found->second->carrier)) {
+			if (error_out) { *error_out = "Trade route references an invalid trader."; }
+			return false;
+		}
+	}
+
+	try {
+		ENSURE(legacy or has_production, "Missing production checkpoint");
+		std::set<entity_id_t> scheduled;
+		for (auto &completion : completions) {
+			ENSURE(scheduled.insert(completion.actor).second and production.jobs.contains(completion.actor)
+			           and completion.at >= saved_at,
+			       "Invalid production completion for actor " << completion.actor);
+			completion.at = rebase_time(completion.at, saved_at, now);
+		}
+		for (auto &[actor, jobs] : production.jobs) {
+			ENSURE(saved_entities.contains(actor) and scheduled.contains(actor),
+			       "Invalid production queue for actor " << actor);
+			for (const auto &job : jobs) {
+				ENSURE(state->get_players().contains(job.owner), "Production job references an unknown player");
+			}
+			ENSURE(jobs.front().started_at <= saved_at, "Invalid active production start time");
+			jobs.front().started_at = rebase_time(jobs.front().started_at, saved_at, now);
+		}
+	}
+	catch (const std::exception &ex) {
+		if (error_out) {
+			*error_out = ex.what();
+		}
+		return false;
+	}
+
+	std::map<entity_id_t, std::shared_ptr<GameEntity>> restored_entities;
+	std::vector<std::shared_ptr<GameEntity>> restored_in_order;
+	restored_in_order.reserve(entity_records.size());
+	for (const auto &er : entity_records) {
+		try {
+			auto entity = factory->add_game_entity(loop, state, er.owner, er.fqon, false);
+			ENSURE(entity != nullptr, "Could not recreate " << er.fqon);
+			if (auto pos_comp = entity->try_get_component_as<component::Position>(component::component_t::POSITION)) {
+				pos_comp->set_position(now, coord::phys3{er.ne, er.se, er.up});
+			}
+			if (auto own_comp = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)) {
+				own_comp->set_owner(now, er.owner);
+			}
+			if (er.hp >= 0) {
+				if (auto live = entity->try_get_component_as<component::Live>(component::component_t::LIVE)) {
+					live->set_attribute(now, ATTR_HEALTH, er.hp);
+				}
+			}
+			if (er.build_progress >= 0) {
+				if (auto build = entity->try_get_component_as<component::Build>(component::component_t::BUILD)) {
+					build->set_progress(er.build_progress);
+					build->exact_progress = static_cast<double>(er.build_progress);
+				}
+			}
+			entity->unpacked = er.unpacked;
+			if (er.saved_id) {
+				restored_entities.emplace(*er.saved_id, entity);
+			}
+			restored_in_order.push_back(std::move(entity));
+		}
+		catch (const std::exception &ex) {
+			if (error_out) { *error_out = "Could not restore " + er.fqon + ": " + ex.what(); }
+			return false;
+		}
+	}
+
+	for (const auto &record : entity_records) {
+		if (record.carrier and not restored_entities.at(*record.carrier)->is_transport_ship()) {
+			if (error_out) { *error_out = "Passenger references an entity that is not a transport."; }
+			return false;
+		}
+	}
+	for (const auto &[trader, route] : trade_routes) {
+		if (restored_entities.at(trader)->trader_routes.empty()) {
+			if (error_out) { *error_out = "Trade route references an entity without a trade ability."; }
+			return false;
+		}
+	}
+	try {
+		ProductionCheckpoint remapped;
+		remapped.next_token = production.next_token;
+		for (auto &completion : completions) {
+			auto &jobs = production.jobs.at(completion.actor);
+			completion.actor = restored_entities.at(completion.actor)->get_id();
+			completion.token = jobs.front().token;
+			remapped.jobs.emplace(completion.actor, std::move(jobs));
+		}
+		handler->restore_checkpoint(std::move(remapped));
+	}
+	catch (const std::exception &ex) {
+		if (error_out) {
+			*error_out = ex.what();
+		}
+		return false;
+	}
 
 	state->set_fog_enabled(header[3] != "0");
 	state->set_reveal_map_cheat(header[4] != "0");
 	state->set_no_fog_cheat(header[5] != "0");
 	state->set_fast_actions_cheat(header[6] != "0");
 
+	const auto local = state->get_players().contains(0) ? state->get_player(0) : nullptr;
+	const bool was_resigned = local and local->is_resigned();
+	state->set_market_state(market.value_or(MarketPriceState{}));
+	state->set_tribute_ledger(tribute);
 	for (const auto &[id, player] : state->get_players()) {
+		const auto status = statuses.find(id);
+		player->status = status == statuses.end() ? PlayerStatus::Active : status->second.status;
+		player->resigned_at = status == statuses.end() ? std::nullopt : status->second.resigned_at;
+		player->defeat_reason = status == statuses.end() ? std::string{} : status->second.reason;
+		const auto profit = trade_profits.find(id);
+		player->trade_profit = profit == trade_profits.end() ? 0 : profit->second;
 		const auto found = score_records.find(id);
 		player->score_ledger = found == score_records.end() ? ScoreLedger{} : found->second;
 	}
@@ -410,46 +1004,72 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 	for (const auto &[eid, _] : state->get_game_entities()) {
 		existing_ids.push_back(eid);
 	}
+	const auto map = state->get_map();
+	const auto occupancy = map ? map->get_dynamic_occupancy() : nullptr;
 	for (entity_id_t eid : existing_ids) {
-		if (state->has_game_entity(eid)) {
-			state->get_game_entity(eid)->mark_dead();
-			state->remove_game_entity(eid);
+		state->get_game_entity(eid)->mark_dead();
+		state->remove_game_entity(eid);
+		if (occupancy) {
+			occupancy->remove_entity(eid);
 		}
 	}
 
-	for (const auto &er : entity_records) {
-		try {
-			auto entity = factory->add_game_entity(loop, state, er.owner, er.fqon, false);
-			if (not entity) {
-				continue;
-			}
-			if (auto pos_comp = entity->try_get_component_as<component::Position>(component::component_t::POSITION)) {
-				pos_comp->set_position(now, coord::phys3{er.ne, er.se, er.up});
-			}
-			if (auto own_comp = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)) {
-				own_comp->set_owner(now, er.owner);
-			}
-			if (er.hp >= 0) {
-				if (auto live = entity->try_get_component_as<component::Live>(component::component_t::LIVE)) {
-					live->set_attribute(now, ATTR_HEALTH, er.hp);
-				}
-			}
-			if (er.build_progress >= 0) {
-				if (auto build = entity->try_get_component_as<component::Build>(component::component_t::BUILD)) {
-					build->set_progress(er.build_progress);
-					build->exact_progress = static_cast<double>(er.build_progress);
-				}
-			}
-			entity->unpacked = er.unpacked;
-			factory->attach_entity_renderer(entity);
-			state->add_game_entity(entity);
-			if (auto activity = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY)) {
-				activity->init(now);
-				entity->get_manager()->run_activity_system(now);
-			}
+	for (size_t i = 0; i < entity_records.size(); ++i) {
+		const auto &entity = restored_in_order[i];
+		const auto &record = entity_records[i];
+		state->add_game_entity(entity);
+		if (record.carrier) {
+			continue;
 		}
-		catch (const std::exception &ex) {
-			log::log(WARN << "GameSaveManager::deserialize skipped entity " << er.fqon << ": " << ex.what());
+		factory->attach_entity_renderer(entity);
+		if (map) {
+			register_entity_in_dynamic_occupancy(*map, *entity, record.ne, record.se);
+		}
+		if (auto activity = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY)) {
+			activity->init(now);
+			entity->get_manager()->run_activity_system(now);
+		}
+	}
+	for (const auto &completion : completions) {
+		loop->create_event(handler, commander, state, completion.at,
+		                   {{"actor", completion.actor}, {"finish", true}, {"token", completion.token}});
+	}
+
+	for (const auto &record : entity_records) {
+		if (not record.carrier) {
+			continue;
+		}
+		const auto &carrier = restored_entities.at(*record.carrier);
+		const auto &passenger = restored_entities.at(*record.saved_id);
+		passenger->embarked_in = carrier->get_id();
+		carrier->embarked_units.push_back(passenger->get_id());
+	}
+
+	auto restored_id = [&restored_entities](entity_id_t saved_id) {
+		const auto found = restored_entities.find(saved_id);
+		return found == restored_entities.end() ? std::numeric_limits<entity_id_t>::max() : found->second->get_id();
+	};
+	for (auto &[trader, route] : trade_routes) {
+		const auto &entity = restored_entities.at(trader);
+		route.home_post = restored_id(route.home_post);
+		route.target_post = restored_id(route.target_post);
+		entity->trade_state = route;
+		if (route.active) {
+			using Phase = commerce::TradeHandler::Phase;
+			loop->create_event("game.trade", commander, state, now, {
+				{"trader_id", entity->get_id()},
+				{"phase", route.returning ? Phase::ToHome : Phase::ToTarget},
+				{"order", route.order},
+			});
+		}
+	}
+
+	if (const auto &runtime = sim.get_trigger_runtime(); runtime and local) {
+		if (local->is_resigned()) {
+			runtime->mission_state().declare_defeat(local->defeat_reason);
+		}
+		else if (was_resigned) {
+			runtime->mission_state().restore_before_resignation();
 		}
 	}
 
@@ -466,27 +1086,28 @@ bool GameSaveManager::save_to_file(GameSimulation &sim,
 		if (error_out) { *error_out = "Saving with active AI is unavailable until complete AI checkpoints are supported."; }
 		return false;
 	}
-	const std::string payload = GameSaveManager::serialize(sim);
-	if (payload.empty()) {
-		if (error_out) {
-			*error_out = "No active game state to save.";
-		}
-		return false;
-	}
 	try {
+		const std::string payload = GameSaveManager::serialize(sim);
+		if (payload.empty()) {
+			if (error_out) {
+				*error_out = "No active game state to save.";
+			}
+			return false;
+		}
 		std::filesystem::path p{file_path};
 		if (p.has_parent_path()) {
 			std::filesystem::create_directories(p.parent_path());
 		}
-		std::ofstream out{p, std::ios::binary | std::ios::trunc};
-		if (not out.is_open()) {
+		QSaveFile out{QString::fromStdString(file_path)};
+		if (not out.open(QIODevice::WriteOnly)
+		    or out.write(payload.data(), static_cast<qint64>(payload.size())) != static_cast<qint64>(payload.size())
+		    or not out.commit()) {
 			if (error_out) {
-				*error_out = "Could not open file for writing: " + file_path;
+				*error_out = "Could not save " + file_path + ": " + out.errorString().toStdString();
 			}
 			return false;
 		}
-		out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-		return out.good();
+		return true;
 	}
 	catch (const std::exception &ex) {
 		if (error_out) {
@@ -532,11 +1153,41 @@ std::vector<SaveSlotInfo> GameSaveManager::list_saves(const std::string &saves_d
 			continue;
 		}
 		std::string summary;
-		std::ifstream in{entry.path()};
+		std::ifstream in{entry.path(), std::ios::binary};
 		std::string first_line;
-		if (std::getline(in, first_line)) {
+		std::string signature(save_container::magic.size(), '\0');
+		if (in.read(signature.data(), static_cast<std::streamsize>(signature.size()))
+		    and signature == save_container::magic) {
+			try {
+				const auto directory = save_container::read_directory(in);
+				const auto meta = std::ranges::find(directory, "META", &save_container::Entry::tag);
+				ENSURE(meta != directory.end(), "Missing save metadata");
+				std::ostringstream text;
+				unpack_section(text, in, *meta, false);
+				first_line = std::move(text).str();
+			}
+			catch (const std::exception &) {
+				summary = "Invalid save";
+			}
+		}
+		else {
+			in.clear();
+			in.seekg(0);
+			std::getline(in, first_line);
+		}
+		if (not first_line.empty()) {
 			const auto fields = split_pipe(first_line);
-			if (fields.size() >= 2 and fields[0] == "OPENAGE_SAVE_V1") {
+			if (fields.size() >= 2 and fields[0] == SAVE_VERSION) {
+				int64_t raw{};
+				const auto *end = fields[1].data() + fields[1].size();
+				const auto parsed = std::from_chars(fields[1].data(), end, raw);
+				if (parsed.ec == std::errc{} and parsed.ptr == end) {
+					std::ostringstream label;
+					label << "t=" << time::time_t::from_raw_value(raw).to_double() << 's';
+					summary = label.str();
+				}
+			}
+			else if (fields.size() >= 2 and fields[0] == "OPENAGE_SAVE_V1") {
 				summary = "t=" + fields[1] + "s";
 			}
 		}
@@ -549,5 +1200,48 @@ std::vector<SaveSlotInfo> GameSaveManager::list_saves(const std::string &saves_d
 	std::ranges::sort(result, {}, &SaveSlotInfo::name);
 	return result;
 }
+
+namespace tests {
+
+void save_format() {
+	const std::string meta = "OPENAGE_SAVE_V2|65536|1|1|0|0|0\n";
+	const std::string job = "JOB|10|0|1|1|0|12.5|1|train.id|unit.id|12.5|Food|50\n";
+	const auto snapshot = pack_snapshot(meta + "PRODUCTION|2\n" + job + "COMPLETION|10|819200\n");
+	TESTEQUALS(snapshot.starts_with(save_container::magic), true);
+	TESTEQUALS(decode_snapshot(snapshot, false), meta + "PRODUCTION|2\n" + job + "COMPLETION|10|819200\n");
+	TESTEQUALS(dump_save(snapshot).contains("# [PROD]"), true);
+
+	std::istringstream in{snapshot};
+	std::vector<save_container::Section> payloads;
+	for (const auto &entry : save_container::read_directory(in)) {
+		payloads.push_back({entry.tag, save_container::read_section(in, entry)});
+	}
+	std::string_view meta_records{payloads.front().data};
+	const auto meta_record = save_container::read_item(meta_records);
+	const auto metadata = std::string{meta_record.data};
+	const auto with_extension = [&](uint16_t flags) {
+		auto extended = metadata;
+		save_container::write_item(extended, 20, flags, "future value");
+		payloads.front().data.clear();
+		save_container::write_item(payloads.front().data, meta_record.id, meta_record.flags, extended);
+		return save_container::encode(payloads);
+	};
+	payloads.push_back({"THMB", "future section", 1, 0});
+	const auto optional = with_extension(0);
+	TESTEQUALS(decode_snapshot(optional, false).starts_with(meta), true);
+	TESTEQUALS(dump_save(optional).contains("# [THMB]"), true);
+	TESTTHROWS(decode_snapshot(with_extension(save_container::required), false));
+	payloads.front().data.clear();
+	save_container::write_item(payloads.front().data, meta_record.id, meta_record.flags, metadata);
+	payloads.back().flags = save_container::required;
+	TESTTHROWS(decode_snapshot(save_container::encode(payloads), false));
+
+	auto corrupt = snapshot;
+	corrupt[save_container::read_directory(in).front().offset] ^= 1;
+	TESTTHROWS(dump_save(corrupt));
+	TESTTHROWS(dump_save(snapshot.substr(0, snapshot.size() - 1)));
+}
+
+} // namespace tests
 
 } // namespace openage::gamestate

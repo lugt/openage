@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -60,6 +62,18 @@ public:
 	 * @return nyan database view.
 	 */
 	const std::shared_ptr<nyan::View> &get_db_view() const;
+
+	/** Civilization data name from the original scenario. */
+	std::string_view get_source_civilization() const { return this->source_civilization; }
+
+	/** Human slot flag from the original scenario, if available. */
+	std::optional<bool> is_source_human() const { return this->source_human; }
+
+	/** Attach original scenario metadata for strategy selection. */
+	void set_source_player(std::string civilization, std::optional<bool> human) {
+		this->source_civilization = std::move(civilization);
+		this->source_human = human;
+	}
 
 	/**
 	 * Add a positive amount of a resource to the player's stockpile.
@@ -142,6 +156,15 @@ public:
 		this->resources[resource_fqon] = amount;
 	}
 
+	PlayerStatus status = PlayerStatus::Active;
+	std::optional<double> resigned_at;
+	std::string defeat_reason;
+	int64_t trade_profit = 0;
+	bool is_active() const { return this->status == PlayerStatus::Active; }
+	bool is_resigned() const { return this->status == PlayerStatus::Resigned; }
+	bool is_defeated() const { return this->status == PlayerStatus::Defeated; }
+	bool is_eliminated() const { return this->status != PlayerStatus::Active; }
+
 protected:
 	/**
 	 * A player cannot be default copied because of their unique ID.
@@ -160,6 +183,9 @@ private:
 	 * @param id New ID.
 	 */
 	void set_id(entity_id_t id);
+
+	std::string source_civilization;
+	std::optional<bool> source_human;
 
 	/**
 	 * Player ID. Must be unique.

@@ -43,6 +43,11 @@ T Interpolated<T>::get(const time::time_t &time) const {
 	const auto e = this->container.last(time, this->last_element);
 	this->last_element = e;
 
+	// The default keyframe has no finite interval to interpolate from.
+	if (this->container.get(e).time() == time::TIME_MIN) {
+		return this->container.get(e).val();
+	}
+
 	auto nxt = e;
 	++nxt;
 

@@ -97,6 +97,12 @@ public:
 	void reach_time(const time::time_t &time_until,
 	                const std::shared_ptr<State> &state);
 
+	/** Keep event dispatch and submissions out of a simulation checkpoint operation. */
+	[[nodiscard]] std::unique_lock<std::recursive_mutex> lock_for_checkpoint();
+
+	/** Return the time of the latest completed dispatch batch. */
+	time::time_t checkpoint_time();
+
 	/**
 	 * Initiate a reevaluation of a given event at a given time.
 	 *
@@ -179,6 +185,7 @@ private:
 	 * This is useful for event cancelations (so one can't cancel itself).
 	 */
 	std::shared_ptr<Event> active_event;
+	time::time_t last_reached_time{0};
 
 	/**
 	 * Mutex for protecting threaded access.

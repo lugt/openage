@@ -75,6 +75,10 @@ public:
 	uint32_t get_locked_id() const { return this->ref_id; }
 	uint32_t get_owner() const { return this->owner; }
 
+	/** Set a stationary pose for a render-only placement preview. */
+	void update_placement_preview(const coord::phys3 &position, coord::phys_angle_t angle,
+	                              const std::string &animation_path, uint32_t owner);
+
 	void mark_removed(const time::time_t &at);
 	bool is_removed(const time::time_t &at) const;
 	bool is_selectable() const { return not this->removed.load(); }

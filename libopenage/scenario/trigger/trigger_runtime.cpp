@@ -454,7 +454,12 @@ void DeclareVictoryHandler::invoke(
 		return;
 	}
 	auto reason = params.get<std::string>("reason", std::string{});
-	this->runtime->mission_state().declare_victory(reason);
+	if (params.get("defeat", false)) {
+		this->runtime->mission_state().declare_defeat(reason);
+	}
+	else {
+		this->runtime->mission_state().declare_victory(reason);
+	}
 }
 
 

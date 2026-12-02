@@ -102,12 +102,16 @@ behaviour from declaring primitive values in C++ where members may be auto-initi
 explicit assignment to a default value. The default value for curves can also be explicitly
 assigned in the constructor. Types that don't have a default constructor require that a
 default value is passed to the curve constructor.
+An interpolated curve returns this default until its first finite keyframe.
 
 `BaseCurve` objects can be targeted by or trigger events from the [event system](/doc/code/event_system.md).
 As a consequence, curves are not copy constructable as they require a unique ID for
 event management. However, it is possible to copy the keyframes of one curve to
 the other using the `sync(..)` method. `sync(..)` also works for curves with different
 values types if a converter function from one value type to the other is supplied.
+
+To reconstruct a primitive curve from saved values, capture the ordered keyframes with `get_container()` and apply them to the new curve with `restore_keyframes()` before attaching its event dependencies.
+Include the default keyframe at `TIME_MIN` and retain the order of keyframes with equal timestamps so segmented curves keep both sides of each jump.
 
 #### Common Operations
 

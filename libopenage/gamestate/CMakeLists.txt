@@ -22,13 +22,20 @@ add_sources(libopenage
 add_sources(libopenage MODULE
 	ai.cpp
 	command_source.cpp
+	commerce.cpp
+	island_map.cpp
 	movement_tests.cpp
+	naval.cpp
+	save_container.cpp
 	score.cpp
 	state_snapshot.cpp
 	wildlife.cpp
 )
 
+pxdgen(save_load.h)
+
 add_subdirectory(activity/)
+add_subdirectory(ai/)
 add_subdirectory(api/)
 add_subdirectory(component/)
 add_subdirectory(demo/)

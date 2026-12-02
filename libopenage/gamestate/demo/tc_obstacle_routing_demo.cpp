@@ -183,7 +183,7 @@ void simulation_demo_32(const util::Path & /*path*/) {
 		}
 		bool detoured = false;
 		for (const auto &c : wp) {
-			if (c.y <= 4 || c.y >= 11) {
+			if (c.y <= 5 || c.y >= 10) {
 				detoured = true;
 				break;
 			}
@@ -193,7 +193,7 @@ void simulation_demo_32(const util::Path & /*path*/) {
 				"demo 32 pin 3 FAILED: Villager did not detour above "
 				"or below TC: " + fmt(wp)};
 		}
-		log::log(MSG(info) << "demo 32: pin 3 PASS (detour reached y<=4 or y>=11)");
+		log::log(MSG(info) << "demo 32: pin 3 PASS (detour reached y<=5 or y>=10)");
 	}
 
 	log::log(MSG(info) << "DEMO 32: PASS (Mission 1 TC obstacle routing)");

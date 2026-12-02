@@ -49,7 +49,8 @@ void DragSelectHandler::invoke(openage::event::EventLoop & /* loop */,
 	std::optional<entity_id_t> picked;
 	float closest = std::numeric_limits<float>::infinity();
 	for (const auto &[id, entity] : gstate->get_game_entities()) {
-		if (entity->is_dead() or not entity->has_component(component::component_t::SELECTABLE)
+		if (entity->is_dead() or entity->is_embarked()
+		    or not entity->has_component(component::component_t::SELECTABLE)
 		    or not gstate->can_see(controlled_id, id)) {
 			continue;
 		}

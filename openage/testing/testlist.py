@@ -23,6 +23,9 @@ def tests_py():
     """
 
     yield ("openage.testing.doctest.test", "doctest on all modules from DOCTEST_MODULES")
+    yield "openage.testing.launcher.standard_game_maps"
+    yield "openage.testing.launcher.converted_campaign_imports"
+    yield "openage.testing.launcher.converted_campaign_selectable_definitions"
     yield "openage.testing.launcher.launch_contracts"
     yield "openage.testing.launcher.parallel_golden_contracts"
     yield "openage.testing.terrain.cached_conversion"
@@ -121,9 +124,33 @@ def tests_cpp():
         "original score event accounting",
         lambda env: env["has_assets"],
     )
+    yield "openage::testing::island_topology_and_detection"
+    yield (
+        "openage::testing::water_dock_fishing_and_transport",
+        "water routes, fishing, docks and transport",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage::testing::market_trade_tribute_and_resign",
+        "market exchange, trade, tribute and resignation",
+        lambda env: env["has_assets"],
+    )
     yield "openage::testing::ai_action_limits"
+    yield "openage::testing::ai_historical_hd_policies"
+    yield "openage::testing::ai_autonomous_commerce"
+    yield "openage::testing::ai_telemetry_and_spatial"
+    yield "openage::testing::ai_observation_cache"
+    yield "openage::testing::ai_escrow_invariants"
+    yield "openage::testing::ai_gatherer_ratio"
+    yield "openage::testing::ai_threat_and_force"
+    yield "openage::testing::ai_build_scheduler"
+    yield "openage::testing::ai_mission_director"
+    yield "openage::testing::ranged_projectile_hit_dodge_and_ai"
     yield "openage::testing::wildlife_neighbors"
     yield "openage::gamestate::event::tests::construction_schedule"
+    yield "openage::gamestate::event::tests::building_placement_anchor"
+    yield "openage::gamestate::event::tests::production_checkpoint"
+    yield "openage::gamestate::tests::save_format"
     yield (
         "openage::testing::wildlife_behavior",
         "neutral wildlife movement, combat, capture and villager repair",
@@ -132,10 +159,31 @@ def tests_cpp():
     yield "openage::testing::scoring"
     yield "openage::testing::automation_input"
     yield "openage::testing::input_edge_cases"
+    yield "openage::testing::mouse_selection_regression"
     yield "openage::testing::gui_source_changes"
+    yield "openage::testing::apply_discrete_effect_skips_non_live"
     yield (
         "openage::testing::movement_replanning",
         "dynamic movement detours, retry and stop cancellation",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage::testing::pathfinding_octile_and_smoothing",
+        "octile A* and LOS string-pulling smoothing",
+    )
+    yield (
+        "openage::testing::tree_felling_and_wood_techs",
+        "tree felling to stump, wood tech multipliers, and obstacle release",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage::testing::work_approach_front_distance_and_slots",
+        "front-facing tight work approach and multi-villager perimeter slots",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage::testing::dynamic_dropoff_selection",
+        "automatic switching to newly completed drop-off buildings",
         lambda env: env["has_assets"],
     )
     yield "openage::testing::presenter_without_scenario"

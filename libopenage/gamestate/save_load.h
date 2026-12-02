@@ -6,6 +6,9 @@
 #include <string>
 #include <vector>
 
+#include "../util/compiler.h"
+
+// pxd: from libcpp.string cimport string
 
 namespace openage::util {
 class Path;
@@ -13,6 +16,12 @@ class Path;
 
 namespace openage::gamestate {
 class GameSimulation;
+
+/**
+ * Validate a binary save and render its section directory and decoded records as text.
+ * pxd: string dump_save(const string &snapshot) except +
+ */
+OAAPI std::string dump_save(const std::string &snapshot);
 
 /**
  * Metadata for a saved game file on disk.
@@ -34,7 +43,7 @@ public:
 	static std::string serialize(GameSimulation &sim);
 
 	static bool deserialize(GameSimulation &sim,
-	                        const std::string &snapshot_text,
+	                        const std::string &snapshot,
 	                        std::string *error_out = nullptr);
 
 	static bool save_to_file(GameSimulation &sim,

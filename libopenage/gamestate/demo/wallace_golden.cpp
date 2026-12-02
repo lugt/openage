@@ -203,7 +203,10 @@ void write_snapshot(std::ostringstream &out,
 
 } // namespace
 
-std::string run_wallace_golden(const util::Path &path, const std::string &scenario_json, std::vector<double> &timings) {
+std::string run_wallace_golden(const util::Path &path,
+                               const std::string &scenario_json,
+                               std::vector<double> &timings,
+                               std::string &ai_perf_json) {
 	using Clock = std::chrono::steady_clock;
 	auto checkpoint = Clock::now();
 	timings.assign(6, 0.0);
@@ -213,7 +216,20 @@ std::string run_wallace_golden(const util::Path &path, const std::string &scenar
 		checkpoint = now;
 	};
 	const auto config = util::json::parse(scenario_json);
-	const int64_t expected_mission = config.at("mission").as_int();
+	const bool has_custom_scenario = config.has("scenario_fqon");
+	const std::string player_setup_fqon = config.has("player_setup_fqon")
+		? config.at("player_setup_fqon").as_string()
+		: "ww_mvp.campaign.william_wallace.mission_01.PlayerSetup";
+	const std::string scenario_fqon = has_custom_scenario
+		? config.at("scenario_fqon").as_string()
+		: "ww_mvp.campaign.william_wallace.mission_01.Mission";
+	std::vector<std::string> modpacks{"de2_base", "ww_mvp"};
+	if (config.has("modpacks")) {
+		modpacks.clear();
+		for (const auto &mp : config.at("modpacks").as_array()) {
+			modpacks.push_back(mp.as_string());
+		}
+	}
 	const double tick_seconds = config.has("tick_seconds") ? config.at("tick_seconds").as_number() : 1.0;
 	const int64_t total_ticks = config.at("total_ticks").as_int();
 
@@ -234,9 +250,9 @@ std::string run_wallace_golden(const util::Path &path, const std::string &scenar
 
 	auto simulation = std::make_shared<GameSimulation>(
 		path, std::make_shared<cvar::CVarManager>(path), std::make_shared<time::TimeLoop>(),
-		"ww_mvp.campaign.william_wallace.mission_01.PlayerSetup",
-		"ww_mvp.campaign.william_wallace.mission_01.Mission");
-	simulation->set_modpacks({"de2_base", "ww_mvp"});
+		player_setup_fqon,
+		scenario_fqon);
+	simulation->set_modpacks(modpacks);
 	simulation->initialize();
 
 	auto state = simulation->get_game()->get_state();
@@ -248,14 +264,20 @@ std::string run_wallace_golden(const util::Path &path, const std::string &scenar
 
 	auto runtime = simulation->get_trigger_runtime();
 	auto original = runtime->original_scenario();
-	if (not original) {
-		throw std::runtime_error{"Wallace golden runner requires an installed original scenario"};
-	}
-	if (original->config().at("mission").as_int() != expected_mission) {
-		throw std::runtime_error{"Installed mission mismatch: expected " + std::to_string(expected_mission)};
+	if (not has_custom_scenario) {
+		const int64_t expected_mission = config.at("mission").as_int();
+		if (not original) {
+			throw std::runtime_error{"Wallace golden runner requires an installed original scenario"};
+		}
+		if (original->config().at("mission").as_int() != expected_mission) {
+			throw std::runtime_error{"Installed mission mismatch: expected " + std::to_string(expected_mission)};
+		}
 	}
 
 	if (config.has("setup_effects")) {
+		if (not original) {
+			throw std::runtime_error{"setup_effects requires an installed original scenario"};
+		}
 		for (const auto &effect : config.at("setup_effects").as_array()) {
 			original->execute(effect, time::time_t::zero());
 		}
@@ -435,6 +457,10 @@ std::string run_wallace_golden(const util::Path &path, const std::string &scenar
 
 	if (config.has("ai")) {
 		out << "AI_OPERATIONS\n" << simulation->ai_trace();
+		ai_perf_json = simulation->ai_perf_report();
+	}
+	else {
+		ai_perf_json.clear();
 	}
 	return out.str();
 }

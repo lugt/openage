@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "util/json_minimal.h"
 
@@ -74,6 +75,7 @@ struct MissionMapDefinition {
 struct MissionPlayerDefinition {
 	int64_t player_id{0};
 	std::string name;
+	std::vector<std::pair<std::string, int64_t>> starting_resources{};
 };
 
 

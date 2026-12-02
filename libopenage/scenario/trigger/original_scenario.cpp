@@ -207,6 +207,33 @@ const OriginalScenario::DefinitionMeta *OriginalScenario::definition(const games
     return nullptr;
 }
 
+void OriginalScenario::invalidate_owner_cache() const {
+    this->owner_cache_time_.reset();
+}
+
+const std::unordered_map<gamestate::player_id_t, std::vector<std::shared_ptr<gamestate::GameEntity>>> &
+OriginalScenario::entities_by_owner(time::time_t at) const {
+    const auto &entities = this->state_->get_game_entities();
+    if (this->owner_cache_time_ == at and this->owner_cache_entity_count_ == entities.size()) {
+        return this->entities_by_owner_;
+    }
+    for (auto &[player_id, bucket] : this->entities_by_owner_) {
+        bucket.clear();
+    }
+    this->owner_cache_time_ = at;
+    this->owner_cache_entity_count_ = entities.size();
+    for (const auto &[id, entity] : entities) {
+        (void)id;
+        if (entity->is_dead()) {
+            continue;
+        }
+        if (const auto entity_owner = owner(*entity, at)) {
+            this->entities_by_owner_[*entity_owner].push_back(entity);
+        }
+    }
+    return this->entities_by_owner_;
+}
+
 void OriginalScenario::initialize() {
     state_->get_event_loop()->add_event_handler(std::make_shared<OriginalEffectHandler>(weak_from_this()));
     state_->get_event_loop()->add_event_handler(std::make_shared<OriginalSelectionHandler>(weak_from_this()));
@@ -222,6 +249,10 @@ void OriginalScenario::initialize() {
     for (const auto &record : config_.at("players").as_array()) {
         const auto slot = state_->get_player(static_cast<gamestate::player_id_t>(number(record, "runtime_id")));
         slot->is_gaia = slot->get_id() == player(0);
+        slot->set_source_player(text(record, "civilization"),
+                                record.has("human") and record.at("human").is_bool()
+                                    ? std::optional{record.at("human").as_bool()}
+                                    : std::nullopt);
         if (record.has("allowed_subjects")) {
             std::unordered_set<nyan::fqon_t> allowed;
             for (const auto &subject : record.at("allowed_subjects").as_array()) allowed.insert(subject.as_string());
@@ -248,6 +279,29 @@ void OriginalScenario::initialize() {
             }
         }
         if (number(record, "enabled", 0)) activate(index, true, time::time_t::zero());
+    }
+    this->reactive_trigger_ids_.clear();
+    this->reactive_trigger_ids_.reserve(this->trigger_ids_.size());
+    this->has_visibility_condition_ = false;
+    for (const auto &id : this->trigger_ids_) {
+        const auto instance = this->runtime_.trigger(id);
+        if (not instance) {
+            continue;
+        }
+        const auto &conditions = instance->definition().conditions;
+        bool only_timers = not conditions.empty();
+        for (const auto &condition : conditions) {
+            const auto ctype = condition.kind == "AoE2Condition" ? number(condition.args, "condition_type") : -1;
+            if (ctype == 15 or ctype == 16 or ctype == 27) {
+                this->has_visibility_condition_ = true;
+            }
+            if (ctype != 10) {
+                only_timers = false;
+            }
+        }
+        if (not only_timers) {
+            this->reactive_trigger_ids_.push_back(id);
+        }
     }
     current_instruction_ = objective_text_;
     runtime_.mission_state().set_instruction(substitute_variables(current_instruction_));
@@ -324,13 +378,13 @@ void OriginalScenario::for_each_matching(const Value &record, time::time_t at, b
         if (not entity or entity->is_dead()) {
             return;
         }
-        if (required_owner and owner(*entity, at) != *required_owner) {
-            return;
-        }
         if (unit_id >= 0 and entity->genie_id != unit_id) {
             if (not target_fqon or entity->definition != *target_fqon) {
                 return;
             }
+        }
+        if (required_owner and owner(*entity, at) != *required_owner) {
+            return;
         }
         if (object_type > 0 or object_group >= 0) {
             const auto *data = this->definition(*entity);
@@ -358,6 +412,18 @@ void OriginalScenario::for_each_matching(const Value &record, time::time_t at, b
             if (state_->has_game_entity(id)) {
                 check_and_visit(state_->get_game_entity(id));
             }
+        }
+        return;
+    }
+
+    if (required_owner) {
+        const auto &by_owner = this->entities_by_owner(at);
+        const auto it = by_owner.find(*required_owner);
+        if (it == by_owner.end()) {
+            return;
+        }
+        for (const auto &entity : it->second) {
+            check_and_visit(entity);
         }
         return;
     }
@@ -403,16 +469,26 @@ bool OriginalScenario::evaluate(const Value &condition, time::time_t at) const {
         }
         else if (attribute == 11) {
             int64_t pop = 0;
-            for (const auto &[id, entity] : state_->get_game_entities()) {
-                if (entity->is_dead() or owner(*entity, at) != target) {
-                    continue;
-                }
-                const auto *data = this->definition(*entity);
-                if (data and data->object_type != 1 and data->object_type != 2) {
-                    ++pop;
+            const auto &by_owner = this->entities_by_owner(at);
+            if (const auto it = by_owner.find(target); it != by_owner.end()) {
+                for (const auto &entity : it->second) {
+                    if (entity->is_dead()) {
+                        continue;
+                    }
+                    const auto *data = this->definition(*entity);
+                    if (data and data->object_type != 1 and data->object_type != 2) {
+                        ++pop;
+                    }
                 }
             }
             value = pop >= requested;
+        }
+        else if (attribute == 44) {
+            value = state_->get_players().contains(target)
+                and state_->get_player(target)->trade_profit >= requested;
+        }
+        else if (attribute == 46) {
+            value = state_->get_tribute_ledger().total_sent(target) >= requested;
         }
         else {
             value = false;
@@ -511,19 +587,34 @@ bool OriginalScenario::evaluate(const Value &condition, time::time_t at) const {
         const auto dst = player(number(condition, "target_player"));
         value = from_stance(state_->get_stance(src, dst)) == number(condition, "quantity", 0);
     }
-    else if (type == 14 or type == 17 or type == 18 or type == 25 or type == 28 or type == 54 or type == 55 or type == 56) {
+    else if (type == 18) {
+        const auto id = state_->get_entity_id_by_instance("object_" + std::to_string(number(condition, "unit_object")));
+        if (id and state_->has_game_entity(*id)) {
+            const auto &entity = state_->get_game_entity(*id);
+            value = not entity->is_dead()
+                and static_cast<int64_t>(entity->embarked_units.size()) >= number(condition, "quantity", 1);
+        }
+    }
+    else if (type == 14 or type == 17 or type == 25 or type == 28 or type == 54 or type == 55 or type == 56) {
         value = false;
     }
     else if (type == 13) {
         const auto target = player(number(condition, "source_player"));
-        value = std::ranges::none_of(state_->get_game_entities(), [&](const auto &entry) {
-            if (entry.second->is_dead() or owner(*entry.second, at) != target) {
-                return false;
-            }
-            const auto *data = this->definition(*entry.second);
-            return data and data->object_type != 1;
-        });
-        if (target == player(0)) value = false;
+        if (state_->get_players().contains(target) and state_->get_player(target)->is_eliminated()) {
+            value = true;
+        }
+        else {
+            const auto &by_owner = this->entities_by_owner(at);
+            const auto it = by_owner.find(target);
+            value = it == by_owner.end() or std::ranges::none_of(it->second, [&](const auto &entity) {
+                if (entity->is_dead()) {
+                    return false;
+                }
+                const auto *data = this->definition(*entity);
+                return data and data->object_type != 1;
+            });
+            if (target == player(0)) value = false;
+        }
     }
     else if (type == 1 or type == 3 or type == 4 or type == 5) {
         const auto count = this->count_matching(condition, at);
@@ -555,17 +646,29 @@ void OriginalScenario::execute(const Value &effect, time::time_t at) {
     else if (type == 1) {
         const auto src = player(number(effect, "source_player"));
         const auto dst = player(number(effect, "target_player"));
-        state_->set_stance(src, dst, to_stance(number(effect, "diplomacy", 1)));
+        const bool mutual = number(effect, "mutual_diplomacy", 0) == 1;
+        state_->set_stance(src, dst, to_stance(number(effect, "diplomacy", 1)), mutual);
+        state_->update_visibility(at);
     }
     else if (type == 5) {
-        if (const auto fqon = resource_fqon(number(effect, "attribute"))) {
+        const auto raw_res = number(effect, "tribute_list", -1);
+        const auto attr = raw_res >= 0 ? raw_res : number(effect, "attribute", -1);
+        if (const auto fqon = resource_fqon(attr)) {
             const auto amount = number(effect, "quantity", 0);
-            const auto src = state_->get_player(player(number(effect, "source_player")));
-            const auto dst = state_->get_player(player(number(effect, "target_player")));
-            if (amount > 0) {
-                const auto available = std::min(amount, src->get_resource(*fqon));
-                if (available > 0) src->spend(*fqon, available);
-                dst->add_resource(*fqon, amount);
+            const auto src_id = player(number(effect, "source_player"));
+            const auto dst_id = player(number(effect, "target_player"));
+            if (amount > 0
+                and state_->get_players().contains(src_id)
+                and state_->get_players().contains(dst_id)) {
+                const auto src = state_->get_player(src_id);
+                const auto dst = state_->get_player(dst_id);
+                if (not dst->is_eliminated()) {
+                    const auto available = std::min(amount, src->get_resource(*fqon));
+                    if (available > 0) src->spend(*fqon, available);
+                    dst->add_resource(*fqon, amount);
+                    state_->record_tribute(gamestate::TributeRecord{src_id, dst_id, *fqon, amount, 0, at.to_double()});
+                    state_->invalidate_economies();
+                }
             }
         }
     }
@@ -688,6 +791,8 @@ void OriginalScenario::execute(const Value &effect, time::time_t at) {
         for (const auto &entity : matching(effect, at, true)) {
             if (auto own = entity->try_get_component_as<gamestate::component::Ownership>(component_t::OWNERSHIP)) {
                 own->set_owner(at, target_owner);
+                state_->invalidate_visibility();
+                state_->invalidate_economies();
             }
         }
     }
@@ -728,6 +833,7 @@ void OriginalScenario::execute(const Value &effect, time::time_t at) {
         for (const auto &entity : matching(effect, at, true)) {
             if (auto pos = entity->try_get_component_as<gamestate::component::Position>(component_t::POSITION)) {
                 pos->set_position(at, point);
+                state_->invalidate_visibility();
             }
         }
     }
@@ -764,6 +870,8 @@ void OriginalScenario::execute(const Value &effect, time::time_t at) {
     else {
         log::log(MSG(warn) << "OriginalScenario: unhandled effect_type " << type);
     }
+    this->invalidate_owner_cache();
+    this->scheduled_at_time_.clear();
     changed(at);
 }
 
@@ -774,11 +882,20 @@ void OriginalScenario::complete_objective(TriggerId id) {
     }
 }
 void OriginalScenario::changed(time::time_t at) {
+    this->invalidate_owner_cache();
     capture_gaia(at);
-    state_->update_visibility(at);
-    for (const auto &id : this->trigger_ids_) {
+    if (this->has_visibility_condition_) {
+        state_->update_visibility(at);
+    }
+    if (this->last_scheduled_at_ != at) {
+        this->last_scheduled_at_ = at;
+        this->scheduled_at_time_.clear();
+    }
+    for (const auto &id : this->reactive_trigger_ids_) {
         const auto instance = runtime_.trigger(id);
-        if (instance and instance->state() == TriggerState::ARMED) runtime_.schedule_evaluation(id, at);
+        if (instance and instance->state() == TriggerState::ARMED and this->scheduled_at_time_.insert(id).second) {
+            runtime_.schedule_evaluation(id, at);
+        }
     }
     runtime_.mission_state().notify_progress();
 }
@@ -811,13 +928,16 @@ void OriginalScenario::capture_gaia(time::time_t at) {
         return;
     }
     std::vector<coord::phys3> scouts;
-    for (const auto &[id, entity] : state_->get_game_entities()) {
-        if (entity->is_dead() or owner(*entity, at) != 0) {
-            continue;
-        }
-        const auto *data = this->definition(*entity);
-        if (data and data->object_type != 1) {
-            scouts.push_back(position(*entity, at));
+    const auto &by_owner = this->entities_by_owner(at);
+    if (const auto it = by_owner.find(0); it != by_owner.end()) {
+        for (const auto &entity : it->second) {
+            if (entity->is_dead()) {
+                continue;
+            }
+            const auto *data = this->definition(*entity);
+            if (data and data->object_type != 1) {
+                scouts.push_back(position(*entity, at));
+            }
         }
     }
     if (scouts.empty()) {
@@ -837,6 +957,9 @@ void OriginalScenario::capture_gaia(time::time_t at) {
                 return std::hypot((scout.ne - point.ne).to_double(), (scout.se - point.se).to_double()) <= reach;
             })) {
                 entity->try_get_component_as<gamestate::component::Ownership>(component_t::OWNERSHIP)->set_owner(at, 0);
+                this->invalidate_owner_cache();
+                state_->invalidate_visibility();
+                state_->invalidate_economies();
                 scouts.push_back(point);
                 captured = true;
             }

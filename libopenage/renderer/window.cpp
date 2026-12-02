@@ -28,6 +28,10 @@ const util::Vector2s &Window::get_size() const {
 	return this->size;
 }
 
+std::optional<QPointF> Window::get_pointer_position() const {
+	return this->event_handler->get_pointer_position();
+}
+
 double Window::get_scale() const {
 	return this->scale_dpr;
 }

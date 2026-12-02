@@ -11,6 +11,7 @@
 #pragma once
 
 #include <QObject>
+#include <QRectF>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
@@ -26,6 +27,7 @@
 namespace openage::gamestate {
 class ChatConsole;
 class GameSimulation;
+class Map;
 }
 
 
@@ -64,6 +66,31 @@ class HudQmlAdapter : public QObject {
 		NOTIFY mission_changed)
 	Q_PROPERTY(QString missionVictoryReason READ mission_victory_reason
 		NOTIFY mission_changed)
+	Q_PROPERTY(bool missionIsDefeat READ mission_is_defeat
+		NOTIFY mission_changed)
+	Q_PROPERTY(QString missionDefeatReason READ mission_defeat_reason
+		NOTIFY mission_changed)
+	Q_PROPERTY(int discoveredIslands READ discovered_islands NOTIFY island_discovery_changed)
+	Q_PROPERTY(bool localPlayerResigned READ local_player_resigned
+		NOTIFY economy_changed)
+	Q_PROPERTY(bool defeatBannerDismissed READ defeat_banner_dismissed
+		NOTIFY mission_changed)
+	Q_PROPERTY(bool hasCompletedMarket READ has_completed_market
+		NOTIFY economy_changed)
+	Q_PROPERTY(int marketFeePercent READ market_fee_percent
+		NOTIFY economy_changed)
+	Q_PROPERTY(int tributeTaxPercent READ tribute_tax_percent
+		NOTIFY economy_changed)
+	Q_PROPERTY(qint64 marketBuyFood READ market_buy_food NOTIFY economy_changed)
+	Q_PROPERTY(qint64 marketSellFood READ market_sell_food NOTIFY economy_changed)
+	Q_PROPERTY(qint64 marketBuyWood READ market_buy_wood NOTIFY economy_changed)
+	Q_PROPERTY(qint64 marketSellWood READ market_sell_wood NOTIFY economy_changed)
+	Q_PROPERTY(qint64 marketBuyStone READ market_buy_stone NOTIFY economy_changed)
+	Q_PROPERTY(qint64 marketSellStone READ market_sell_stone NOTIFY economy_changed)
+	Q_PROPERTY(bool selectedMarketVisible READ selected_market_visible NOTIFY selection_details_changed)
+	Q_PROPERTY(int selectedTransportCount READ selected_transport_count NOTIFY selection_details_changed)
+	Q_PROPERTY(int selectedTransportCapacity READ selected_transport_capacity NOTIFY selection_details_changed)
+	Q_PROPERTY(bool canUnloadTransport READ can_unload_transport NOTIFY selection_details_changed)
 	Q_PROPERTY(QVariantList selectionCards READ selection_cards NOTIFY selection_details_changed)
 	Q_PROPERTY(QVariantList actionOptions READ action_options NOTIFY selection_details_changed)
 	Q_PROPERTY(QVariantList commandOptions READ command_options NOTIFY selection_details_changed)
@@ -90,6 +117,7 @@ class HudQmlAdapter : public QObject {
 	Q_PROPERTY(bool mapViewport READ map_viewport NOTIFY map_options_changed)
 	Q_PROPERTY(QString minimap READ minimap NOTIFY map_changed)
 	Q_PROPERTY(QVariantList diplomacy READ diplomacy NOTIFY diplomacy_changed)
+	Q_PROPERTY(bool diplomacyOpen READ diplomacy_open NOTIFY diplomacy_open_changed)
 	Q_PROPERTY(QString missionRoute READ mission_route NOTIFY mission_changed)
 	Q_PROPERTY(QString missionStockpile READ mission_stockpile NOTIFY mission_changed)
 	Q_PROPERTY(QString missionDefeatEnemyState READ mission_defeat_enemy_state
@@ -134,6 +162,25 @@ public:
 	QString mission_lifecycle() const { return this->ms_lifecycle_; }
 	bool mission_is_victory() const { return this->ms_victory_; }
 	QString mission_victory_reason() const { return this->ms_reason_; }
+	bool mission_is_defeat() const { return this->ms_defeat_; }
+	QString mission_defeat_reason() const { return this->ms_defeat_reason_; }
+	int discovered_islands() const { return this->discovered_island_count_; }
+	bool local_player_resigned() const { return this->local_resigned_; }
+	bool defeat_banner_dismissed() const { return this->defeat_dismissed_; }
+	bool has_completed_market() const { return this->has_market_; }
+	int market_fee_percent() const { return this->market_fee_pct_; }
+	int tribute_tax_percent() const { return this->tribute_tax_pct_; }
+	qint64 market_buy_food() const { return this->mk_buy_food_; }
+	qint64 market_sell_food() const { return this->mk_sell_food_; }
+	qint64 market_buy_wood() const { return this->mk_buy_wood_; }
+	qint64 market_sell_wood() const { return this->mk_sell_wood_; }
+	qint64 market_buy_stone() const { return this->mk_buy_stone_; }
+	qint64 market_sell_stone() const { return this->mk_sell_stone_; }
+	bool selected_market_visible() const { return this->market_visible_; }
+	int selected_transport_count() const { return this->transport_count_; }
+	int selected_transport_capacity() const { return this->transport_capacity_; }
+	bool can_unload_transport() const { return this->transport_count_ > 0; }
+	void set_commerce_selection(bool market_visible, int transport_count, int transport_capacity);
 	QVariantList selection_cards() const { return this->cards; }
 	QVariantMap command_icons() const { return this->command_images; }
 	QVariantList action_options() const { return this->actions; }
@@ -180,8 +227,21 @@ public:
 	QVariantList diplomacy() const { return this->relations; }
 	void set_minimap(QImage image);
 	void set_diplomacy(QVariantList players);
+	bool diplomacy_open() const { return this->diplomacy_open_; }
+	Q_INVOKABLE void toggleDiplomacy();
+	bool close_diplomacy();
+	Q_INVOKABLE void setDiplomacyBounds(const QRectF &bounds) { this->diplomacy_bounds_ = bounds; }
 	Q_INVOKABLE void moveCamera(qreal x, qreal y) { emit camera_requested(x, y); }
 	Q_INVOKABLE void changeDiplomacy(int player, int stance) { emit diplomacy_requested(player, stance); }
+	Q_INVOKABLE void marketExchange(const QString &commodity, bool buy, int lots = 1) {
+		emit market_exchange_requested(commodity, buy, lots);
+	}
+	Q_INVOKABLE void sendTribute(int targetPlayer, const QString &resource, qint64 amount) {
+		emit tribute_requested(targetPlayer, resource, amount);
+	}
+	Q_INVOKABLE void requestUnloadTransport() { emit unload_transport_requested(); }
+	Q_INVOKABLE void resignGame();
+	Q_INVOKABLE void dismissDefeatBanner();
 	bool is_interactive(qreal x, qreal y, qreal width, qreal height) const;
 	QString mission_route() const { return this->ms_route_; }
 	QString mission_stockpile() const { return this->ms_stockpile_; }
@@ -223,8 +283,14 @@ signals:
 	void clear_requested();
 	void map_changed();
 	void diplomacy_changed();
+	void diplomacy_open_changed();
 	void camera_requested(qreal x, qreal y);
 	void diplomacy_requested(int player, int stance);
+	void island_discovery_changed();
+	void market_exchange_requested(const QString &commodity, bool buy, int lots);
+	void tribute_requested(int targetPlayer, const QString &resource, qint64 amount);
+	void unload_transport_requested();
+	void resign_requested();
 	void selected_changed();
 	void health_changed();
 	void mission_changed();
@@ -260,9 +326,31 @@ private:
 	QString ms_lifecycle_{"RUNNING"};
 	bool ms_victory_{false};
 	QString ms_reason_;
+	bool ms_defeat_{false};
+	QString ms_defeat_reason_;
+	std::weak_ptr<gamestate::Map> discovery_map_;
+	std::optional<gamestate::player_id_t> discovery_player_;
+	size_t discovery_explored_tiles_{0};
+	int discovered_island_count_{0};
+	bool local_resigned_{false};
+	bool defeat_dismissed_{false};
+	bool has_market_{false};
+	int market_fee_pct_{30};
+	int tribute_tax_pct_{30};
+	qint64 mk_buy_food_{130};
+	qint64 mk_sell_food_{70};
+	qint64 mk_buy_wood_{130};
+	qint64 mk_sell_wood_{70};
+	qint64 mk_buy_stone_{169};
+	qint64 mk_sell_stone_{91};
+	bool market_visible_{false};
+	int transport_count_{0};
+	int transport_capacity_{0};
 	QString minimap_url;
 	QImage minimap_image;
 	QVariantList relations;
+	bool diplomacy_open_{false};
+	QRectF diplomacy_bounds_;
 	QVariantList cards;
 	QVariantMap command_images;
 	QVariantList actions;

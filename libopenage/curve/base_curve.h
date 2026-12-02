@@ -171,6 +171,15 @@ public:
 		return this->container;
 	}
 
+	/**
+	 * Restore ordered keyframes, including the default value at \p time::TIME_MIN.
+	 * Call while reconstructing a curve before attaching its event dependencies.
+	 */
+	void restore_keyframes(typename KeyframeContainer<T>::container_t keyframes) {
+		this->container.restore(std::move(keyframes));
+		this->last_element = this->container.size();
+	}
+
 protected:
 	/**
 	 * Stores all the keyframes

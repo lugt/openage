@@ -39,10 +39,12 @@
 #include "gamestate/game_entity.h"
 #include "gamestate/component/api/gather.h"
 #include "gamestate/game_state.h"
+#include "gamestate/player.h"
 #include "gamestate/simulation.h"
 #include "input/controller/game/binding_context.h"
 #include "input/semantic_action.h"
 #include "time/clock.h"
+
 #include "time/time_loop.h"
 
 #include "coord/phys.h"
@@ -95,7 +97,9 @@ PickResult pick_entity_at(
 
 	double closest_distance = std::numeric_limits<double>::infinity();
 	for (const auto &[id, entity] : state->get_game_entities()) {
-		if ((entity->is_dead() and not entity->is_harvestable_carcass()) or not state->can_see(viewer, id)) {
+		if ((entity->is_dead() and not entity->is_harvestable_carcass())
+		    or entity->is_embarked()
+		    or not state->can_see(viewer, id)) {
 			continue;
 		}
 		auto position = entity->try_get_component_as<gamestate::component::Position>(
@@ -140,6 +144,7 @@ PickResult pick_entity_at(
 PickResult context_pick(const std::shared_ptr<gamestate::GameState> &state, const coord::phys3 &world,
                         std::optional<uint32_t> sprite, gamestate::player_id_t viewer, time::time_t now) {
 	if (sprite and state->has_game_entity(*sprite) and state->can_see(viewer, *sprite)
+	    and not state->get_game_entity(*sprite)->is_embarked()
 	    and (not state->get_game_entity(*sprite)->is_dead() or state->get_game_entity(*sprite)->is_harvestable_carcass())) {
 		auto ownership = state->get_game_entity(*sprite)->try_get_component_as<gamestate::component::Ownership>(
 			gamestate::component::component_t::OWNERSHIP);
@@ -346,18 +351,73 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 				const auto build = resource->try_get_component_as<gamestate::component::Build>(
 					gamestate::component::component_t::BUILD);
 				if (build and build->ordered_by_player and build->is_under_construction()) {
-					std::shared_ptr<event::Event> last;
+					std::vector<gamestate::entity_id_t> builders;
 					for (auto id : selected_ids) {
 						if (state->has_game_entity(id) and state->get_game_entity(id)->construct_ability) {
+							builders.push_back(id);
+						}
+					}
+					if (not builders.empty()) {
+						return simulation->get_event_loop()->create_event(
+							"game.economy_action", simulation->get_commander(), state, now, {
+								{"actor", builders.front()}, {"builders", builders}, {"site", resource_id},
+								{"issuer", gamestate::player_id_t{viewer}},
+							});
+					}
+				}
+				if ((not build or not build->is_under_construction()) and not resource->is_dead()
+				    and not resource->drop_containers.empty()) {
+					std::shared_ptr<event::Event> last;
+					for (auto id : selected_ids) {
+						if (not state->has_game_entity(id)) {
+							continue;
+						}
+						auto unit = state->get_game_entity(id);
+						auto gather = unit->try_get_component_as<gamestate::component::Gather>(
+							gamestate::component::component_t::GATHER);
+						auto owner = unit->try_get_component_as<gamestate::component::Ownership>(
+							gamestate::component::component_t::OWNERSHIP);
+						if (gather and owner and not unit->is_dead() and not unit->is_embarked()
+						    and owner->get_owners().get(now) == viewer
+						    and gather->carried_amount > 0
+						    and std::ranges::find(resource->drop_containers, gather->carried_container) != resource->drop_containers.end()) {
 							last = simulation->get_event_loop()->create_event(
-								"game.economy_action", simulation->get_commander(), state, now, {
-									{"actor", id}, {"site", resource_id},
-									{"issuer", gamestate::player_id_t{viewer}},
+								"game.gather", simulation->get_commander(), state, now, {
+									{"worker_id", id},
+									{"resource_id", gather->target_spot_id},
+									{"manual_depot", resource_id},
 								});
 						}
 					}
 					if (last) {
 						return last;
+					}
+				}
+				if ((not build or not build->is_under_construction()) and not resource->is_dead()
+				    and resource->is_transport_ship()) {
+					std::vector<gamestate::entity_id_t> passengers;
+					for (auto id : selected_ids) {
+						if (id == resource_id or not state->has_game_entity(id)) {
+							continue;
+						}
+						auto unit = state->get_game_entity(id);
+						auto owner = unit->try_get_component_as<gamestate::component::Ownership>(
+							gamestate::component::component_t::OWNERSHIP);
+						if (not unit->is_dead() and not unit->is_embarked()
+						    and owner and owner->get_owners().get(now) == viewer
+						    and not unit->has_component(gamestate::component::component_t::BUILD)
+						    and unit->get_path_type().ends_with(".Land")) {
+							passengers.push_back(id);
+						}
+					}
+					if (not passengers.empty()) {
+						return simulation->get_event_loop()->create_event(
+							"game.send_command", simulation->get_commander(), state, now, {
+								{"type", gamestate::component::command::command_t::EMBARK},
+								{"target_id", resource_id},
+								{"entity_ids", passengers},
+								{"issuer", gamestate::player_id_t{viewer}},
+							});
 					}
 				}
 				if (not build and not resource->is_dead()) {
@@ -385,6 +445,46 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 					}
 				}
 			}
+			if (pick.entity_owner != viewer and not resource->is_dead() and not resource->trade_post_routes.empty()) {
+				const auto post_build = resource->try_get_component_as<gamestate::component::Build>(
+					gamestate::component::component_t::BUILD);
+				const bool post_ready = not post_build or not post_build->is_under_construction();
+				const bool valid_partner = post_ready
+					and state->get_players().contains(pick.entity_owner)
+					and not state->get_player(pick.entity_owner)->is_gaia
+					and not state->get_player(pick.entity_owner)->is_eliminated();
+				if (valid_partner) {
+					std::vector<gamestate::entity_id_t> traders;
+					for (auto id : selected_ids) {
+						if (not state->has_game_entity(id)) {
+							continue;
+						}
+						auto unit = state->get_game_entity(id);
+						auto owner = unit->try_get_component_as<gamestate::component::Ownership>(
+							gamestate::component::component_t::OWNERSHIP);
+						if (unit->is_dead() or unit->is_embarked()
+						    or not owner or owner->get_owners().get(now) != viewer
+						    or unit->trader_routes.empty()) {
+							continue;
+						}
+						const bool shares_route = std::ranges::any_of(unit->trader_routes, [&](const auto &route) {
+							return std::ranges::find(resource->trade_post_routes, route) != resource->trade_post_routes.end();
+						});
+						if (shares_route) {
+							traders.push_back(id);
+						}
+					}
+					if (not traders.empty()) {
+						return simulation->get_event_loop()->create_event(
+							"game.send_command", simulation->get_commander(), state, now, {
+								{"type", gamestate::component::command::command_t::TRADE},
+								{"target_id", resource_id},
+								{"entity_ids", traders},
+								{"issuer", gamestate::player_id_t{viewer}},
+							});
+					}
+				}
+			}
 			if (resource->resource_spot.has_value()) {
 				std::vector<gamestate::entity_id_t> workers;
 				for (auto id : selected_ids) {
@@ -396,8 +496,9 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 						gamestate::component::component_t::GATHER);
 					auto owner = unit->try_get_component_as<gamestate::component::Ownership>(
 						gamestate::component::component_t::OWNERSHIP);
-					if (gather and owner and not unit->is_dead() and owner->get_owners().get(now) == viewer
-					    and gather->find_ability(resource->resource_spot->definition)) {
+					if (gather and owner and not unit->is_dead() and not unit->is_embarked()
+					    and owner->get_owners().get(now) == viewer
+					    and gather->find_spec(resource->resource_spot->definition).has_value()) {
 						workers.push_back(id);
 					}
 				}
@@ -475,17 +576,14 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 	binding_func_t drag_selection{
 		[time_loop, simulation, camera, bottom_hud_height, sprite_picker = std::move(sprite_picker)](const event_arguments &args,
 	        const std::shared_ptr<Controller> controller) {
-			// A drag-select release without a registered press start must be a
-			// no-op: this happens when the left button press was consumed by
-			// the window manager (e.g. during a window resize) so the start
-			// was never set. Skip instead of throwing.
-			if (not controller->has_drag_select_start()) {
+			// A release from the HUD or window manager has no map selection origin.
+			if (args.e.cc.code != Qt::LeftButton or args.e.state != QEvent::MouseButtonRelease
+			    or not controller->has_drag_select_start()) {
 				return std::shared_ptr<event::Event>{nullptr};
 			}
 
 			const auto start = controller->get_drag_select_start();
-			const auto distance = args.mouse - start;
-			const bool point_select = std::abs(distance.x) <= 3 and std::abs(distance.y) <= 3;
+			const bool point_select = not is_selection_drag(start, args.mouse);
 			Eigen::Matrix4f cam_matrix = camera->get_projection_matrix() * camera->get_view_matrix();
 			event::EventHandler::param_map::map_t params{
 				{"controlled", gamestate::player_id_t{controller->get_controlled()}},
@@ -526,9 +624,9 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 		}};
 
 	binding_action drag_selection_action{forward_action_t::CLEAR, drag_selection};
+	ctx->bind(event_class::MOUSE_BUTTON, drag_selection_action);
 	auto bind_mouse = [&](Qt::KeyboardModifiers modifiers) {
 		ctx->bind({event_class::MOUSE_BUTTON, Qt::LeftButton, static_cast<modset_t>(modifiers), QEvent::MouseButtonPress}, init_drag_selection_action);
-		ctx->bind({event_class::MOUSE_BUTTON, Qt::LeftButton, static_cast<modset_t>(modifiers), QEvent::MouseButtonRelease}, drag_selection_action);
 		ctx->bind({event_class::MOUSE_BUTTON_DBL, Qt::LeftButton, static_cast<modset_t>(modifiers), QEvent::MouseButtonDblClick}, init_double_click_selection_action);
 		ctx->bind({event_class::MOUSE_BUTTON, Qt::RightButton, static_cast<modset_t>(modifiers), QEvent::MouseButtonRelease}, move_entity_action);
 	};

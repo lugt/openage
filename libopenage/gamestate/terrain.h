@@ -17,6 +17,7 @@ class RenderFactory;
 
 namespace gamestate {
 class TerrainChunk;
+struct TerrainTile;
 
 /**
  * Entity for managing the map terrain of a game.
@@ -90,6 +91,9 @@ public:
 	 * @return Terrain chunk.
 	 */
 	const std::shared_ptr<TerrainChunk> &get_chunk(const coord::chunk &pos) const;
+
+	/** Return the tile at (x, y) if in bounds and chunks exist, else nullptr. */
+	const TerrainTile *tile_at(int x, int y) const;
 
 	/**
 	 * Attach a renderer which enables graphical display.

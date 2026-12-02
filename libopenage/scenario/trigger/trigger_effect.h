@@ -157,15 +157,13 @@ private:
 
 
 /**
- * EFFECT_KIND_DECLARE_VICTORY. Emits "declare_victory" with
- * params {reason}. The handler (DeclareVictoryHandler)
- * transitions the MissionState to VICTORY. The reason is
- * an optional string (e.g. "all_enemies_removed",
- * "objective_completed") that the handler may log.
+ * Emits the match outcome through the declare_victory handler.
+ * The defeat flag selects the MissionState transition.
+ * The optional reason is forwarded to the MissionState.
  */
 class DeclareVictoryEffect : public TriggerEffect {
 public:
-	explicit DeclareVictoryEffect(const std::string &reason);
+	explicit DeclareVictoryEffect(const std::string &reason, bool defeat = false);
 
 	void enqueue(
 		const std::shared_ptr<openage::event::EventLoop> &loop,
@@ -179,6 +177,7 @@ public:
 
 private:
 	std::string reason_;
+	bool defeat;
 };
 
 

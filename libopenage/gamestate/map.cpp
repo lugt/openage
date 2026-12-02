@@ -4,6 +4,7 @@
 
 #include "gamestate/api/terrain.h"
 #include "gamestate/component/api/footprint.h"
+#include "gamestate/component/api/move.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/game_state.h"
 #include "gamestate/terrain.h"
@@ -99,10 +100,79 @@ path::grid_id_t Map::get_grid_id(const nyan::fqon_t &path_grid) const {
 void Map::set_navigation_service(
 	std::shared_ptr<openage::gamestate::scenario::NavigationGrid> grid,
 	std::vector<openage::gamestate::component::FootprintBounds> static_obstacles) {
+	this->static_occupancy.reset();
+	this->static_obstacle_bounds.clear();
+	this->typed_navigation.clear();
 	this->navigation_service =
 		std::make_shared<openage::pathfinding::NavigationService>(
 			std::move(grid),
 			std::move(static_obstacles));
+	std::lock_guard lock{this->island_map_mutex};
+	this->island_map_cache.reset();
+}
+
+
+void Map::set_terrain_navigation(
+	const std::shared_ptr<scenario::StaticOccupancyGrid> &occupancy,
+	const std::vector<component::FootprintBounds> &obstacles) {
+	this->set_navigation_service(
+		std::make_shared<scenario::TerrainNavigationGrid>(occupancy, this->terrain), obstacles);
+	this->static_occupancy = occupancy;
+	for (const auto &[type, id] : this->grid_lookup) {
+		if (type.ends_with(".Land")) {
+			continue;
+		}
+		this->typed_navigation.insert_or_assign(type, std::make_shared<pathfinding::NavigationService>(
+			std::make_shared<scenario::TerrainNavigationGrid>(occupancy, this->terrain, type), obstacles));
+	}
+	std::lock_guard lock{this->island_map_mutex};
+	this->island_map_cache.reset();
+}
+
+
+void Map::set_terrain_navigation(
+	const std::shared_ptr<scenario::StaticOccupancyGrid> &occupancy,
+	const std::map<entity_id_t, component::FootprintBounds> &obstacles) {
+	std::vector<component::FootprintBounds> bounds_list;
+	bounds_list.reserve(obstacles.size());
+	for (const auto &[id, b] : obstacles) {
+		bounds_list.push_back(b);
+	}
+	this->set_terrain_navigation(occupancy, bounds_list);
+	this->static_obstacle_bounds = obstacles;
+}
+
+
+void Map::remove_static_obstacle(entity_id_t id) {
+	if (not this->static_occupancy or this->static_obstacle_bounds.erase(id) == 0) {
+		return;
+	}
+	this->static_occupancy->release(id);
+	auto updated = this->static_obstacle_bounds;
+	this->set_terrain_navigation(this->static_occupancy, updated);
+}
+
+
+std::shared_ptr<const void> Map::get_island_map_cache() const {
+	std::lock_guard lock{this->island_map_mutex};
+	return this->island_map_cache;
+}
+
+
+void Map::set_island_map_cache(std::shared_ptr<const void> cache) const {
+	std::lock_guard lock{this->island_map_mutex};
+	this->island_map_cache = std::move(cache);
+}
+
+
+const std::shared_ptr<pathfinding::NavigationService> &Map::get_navigation_service(const nyan::fqon_t &type) const {
+	const auto found = this->typed_navigation.find(type);
+	return found == this->typed_navigation.end() ? this->navigation_service : found->second;
+}
+
+
+const std::shared_ptr<pathfinding::NavigationService> &Map::get_navigation_service(GameEntity &entity) const {
+	return this->get_navigation_service(entity.get_path_type());
 }
 
 
@@ -135,10 +205,9 @@ void register_entity_in_dynamic_occupancy(
 		auto fp = entity.footprint();
 		// Buildings (is_static=true) are tracked in
 		// StaticOccupancyGrid + NavigationService; do NOT
-		// duplicate them in DynamicOccupancy. Only dynamic
-		// units (villagers, enemies, etc.) go in the
-		// dynamic table.
-		if (fp.is_static()) {
+		// duplicate them in DynamicOccupancy. Non-blocking
+		// entities (e.g. Farms) are also excluded.
+		if (fp.is_static() or not fp.blocks_pathfinding()) {
 			return;
 		}
 		rx = fp.radius_x();

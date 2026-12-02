@@ -4181,13 +4181,16 @@ class AoCAbilitySubprocessor:
         # Path type
         path_type = dataset.pregen_nyan_objects["util.path.types.Land"].get_nyan_object()
         restrictions = current_unit["terrain_restriction"].value
-        if restrictions in (0x00, 0x0C, 0x0E, 0x17):
-            # air units
-            path_type = dataset.pregen_nyan_objects["util.path.types.Air"].get_nyan_object()
-
-        elif restrictions in (0x03, 0x0D, 0x0F):
-            # ships
+        class_name = internal_name_lookups.get_class_lookups(dataset.game_version).get(
+            current_unit["unit_class"].value
+        )
+        # Some ship restrictions (such as the DE2 Trade Cog's) are edition-specific.
+        ship_classes = ("TradeBoat", "TransportShip", "FishingShip", "Warship", "BoardingShip")
+        if restrictions in (0x03, 0x0D, 0x0F) or class_name in ship_classes:
             path_type = dataset.pregen_nyan_objects["util.path.types.Water"].get_nyan_object()
+
+        elif restrictions in (0x00, 0x0C, 0x0E, 0x17):
+            path_type = dataset.pregen_nyan_objects["util.path.types.Air"].get_nyan_object()
 
         ability_raw_api_object.add_raw_member("path_type", path_type, "engine.ability.type.Move")
 

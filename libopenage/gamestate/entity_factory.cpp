@@ -62,6 +62,70 @@ import nyan;
 
 namespace openage::gamestate {
 
+namespace {
+
+const nyan::fqon_t FISHING_SHIP_FQON = "de2_base.data.game_entity.generic.fishing_ship.fishing_ship.FishingShip";
+const nyan::fqon_t TRADE_COG_FQON = "de2_base.data.game_entity.generic.trade_cog.trade_cog.TradeCog";
+const nyan::fqon_t GALLEY_FQON = "de2_base.data.game_entity.generic.galley.galley.Galley";
+const nyan::fqon_t FISHING_TRAP_FQON = "de2_base.data.game_entity.generic.fishing_trap.fishing_trap.FishingTrap";
+const nyan::fqon_t VILLAGER_GATHER_FALLBACK_FQON = "de2_base.data.game_entity.generic.villager.villager.Villager.CollectBerries";
+const nyan::fqon_t VILLAGER_CONSTRUCT_FQON = "de2_base.data.game_entity.generic.villager.villager.Villager.Construct";
+const nyan::fqon_t FISH_CONTAINER_FQON = "de2_base.data.game_entity.generic.villager.villager.Villager.ResourceStorage.FishContainer";
+const nyan::fqon_t OCEAN_FISH_SPOT_FQON = "de2_base.data.game_entity.generic.ocean_fish.ocean_fish.OceanFish.Harvestable.OceanFishResourceSpot";
+const nyan::fqon_t BIG_OCEAN_FISH_SPOT_FQON = "de2_base.data.game_entity.generic.big_ocean_fish.big_ocean_fish.BigOceanFish.Harvestable.BigOceanFishResourceSpot";
+const nyan::fqon_t SHOREFISH_SPOT_FQON = "de2_base.data.game_entity.generic.shore_fish.shore_fish.Shorefish.Harvestable.ShorefishResourceSpot";
+const nyan::fqon_t FISHING_TRAP_SPOT_FQON = "de2_base.data.game_entity.generic.fishing_trap.fishing_trap.FishingTrap.Harvestable.FishingTrapResourceSpot";
+const nyan::fqon_t RES_FOOD_FQON = "de2_base.data.util.resource.types.Food";
+const nyan::fqon_t RES_WOOD_FQON = "de2_base.data.util.resource.types.Wood";
+const nyan::fqon_t ATTR_HEALTH_FQON = "de2_base.data.util.attribute.types.Health";
+
+bool has_nyan_object(const std::shared_ptr<nyan::View> &view, const nyan::fqon_t &fqon) {
+	if (not view) {
+		return false;
+	}
+	try {
+		(void)view->get_object(fqon);
+		return true;
+	}
+	catch (...) {
+		return false;
+	}
+}
+
+void add_fish_container_if_missing(std::vector<nyan::fqon_t> &containers) {
+	if (std::ranges::find(containers, FISH_CONTAINER_FQON) == containers.end()) {
+		containers.push_back(FISH_CONTAINER_FQON);
+	}
+}
+
+void populate_fishing_ship_gather(const std::shared_ptr<openage::event::EventLoop> &loop,
+                                  const std::shared_ptr<nyan::View> &db_view,
+                                  const std::shared_ptr<GameEntity> &entity) {
+	auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER);
+	if (not gather and has_nyan_object(db_view, VILLAGER_GATHER_FALLBACK_FQON)) {
+		auto fallback_ability = db_view->get_object(VILLAGER_GATHER_FALLBACK_FQON);
+		gather = std::make_shared<component::Gather>(loop, fallback_ability);
+		entity->add_component(gather);
+	}
+	if (not gather) {
+		return;
+	}
+	if (not gather->find_spec(OCEAN_FISH_SPOT_FQON)) {
+		gather->add_spec(OCEAN_FISH_SPOT_FQON, {0.43, 15, RES_FOOD_FQON, FISH_CONTAINER_FQON, std::nullopt});
+	}
+	if (not gather->find_spec(BIG_OCEAN_FISH_SPOT_FQON)) {
+		gather->add_spec(BIG_OCEAN_FISH_SPOT_FQON, {0.43, 15, RES_FOOD_FQON, FISH_CONTAINER_FQON, std::nullopt});
+	}
+	if (not gather->find_spec(SHOREFISH_SPOT_FQON)) {
+		gather->add_spec(SHOREFISH_SPOT_FQON, {0.28, 15, RES_FOOD_FQON, FISH_CONTAINER_FQON, std::nullopt});
+	}
+	if (not gather->find_spec(FISHING_TRAP_SPOT_FQON)) {
+		gather->add_spec(FISHING_TRAP_SPOT_FQON, {0.35, 15, RES_FOOD_FQON, FISH_CONTAINER_FQON, std::nullopt});
+	}
+}
+
+} // namespace
+
 /**
  * Create a simple test activity for the game entity.
  *
@@ -139,6 +203,39 @@ std::shared_ptr<GameEntity> EntityFactory::add_game_entity(const std::shared_ptr
 	// use the owner's data to initialize the entity
 	// this ensures that only the owner's tech upgrades apply
 	auto db_view = state->get_player(owner_id)->get_db_view();
+	if (nyan_entity == FISHING_SHIP_FQON and not has_nyan_object(db_view, FISHING_SHIP_FQON)) {
+		const auto tmpl = has_nyan_object(db_view, TRADE_COG_FQON) ? TRADE_COG_FQON : GALLEY_FQON;
+		init_components(loop, db_view, entity, tmpl);
+		entity->definition = FISHING_SHIP_FQON;
+		entity->is_fishing_ship = true;
+		entity->is_ship = true;
+		entity->genie_id = 13;
+		entity->line_of_sight = 5.0;
+		entity->population_used = 1;
+		entity->trader_routes.clear();
+		entity->action_options.clear();
+		if (auto live = entity->try_get_component_as<component::Live>(component::component_t::LIVE)) {
+			live->set_attribute(time::TIME_ZERO, ATTR_HEALTH_FQON, 60);
+			live->set_attribute_max(ATTR_HEALTH_FQON, 60);
+		}
+		populate_fishing_ship_gather(loop, db_view, entity);
+		if (not entity->construct_ability and has_nyan_object(db_view, VILLAGER_CONSTRUCT_FQON)) {
+			entity->construct_ability = db_view->get_object(VILLAGER_CONSTRUCT_FQON);
+		}
+		if (entity->construct_ability and has_nyan_object(db_view, FISHING_TRAP_FQON)) {
+			entity->action_options.push_back(ActionOption{
+				ActionKind::Build,
+				"synthetic.fishing_trap.build",
+				FISHING_TRAP_FQON,
+				{{RES_WOOD_FQON, 100}},
+				40.0,
+			});
+		}
+		if (attach_renderer) {
+			this->attach_entity_renderer(entity);
+		}
+		return entity;
+	}
 	entity->definition = nyan_entity;
 	init_components(loop, db_view, entity, nyan_entity);
 
@@ -301,6 +398,12 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 
 	auto nyan_obj = owner_db_view->get_object(nyan_entity);
 	nyan::set_t abilities = nyan_obj.get_set("GameEntity.abilities");
+	const auto types = nyan_obj.get_set("GameEntity.types");
+	entity->is_ship = std::ranges::any_of(types, [](const auto &value) {
+		const auto name = std::dynamic_pointer_cast<nyan::ObjectValue>(value.get_ptr())->get_name();
+		return name.ends_with(".TradeBoat") or name.ends_with(".TransportShip") or name.ends_with(".FishingShip")
+		    or name.ends_with(".Warship") or name.ends_with(".BoardingShip");
+	});
 
 	std::optional<nyan::Object> activity_ability;
 	std::optional<nyan::Object> resistance_ability;
@@ -372,14 +475,26 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 		}
 		else if (ability_obj.extends("engine.ability.type.Harvestable")) {
 			auto spot = ability_obj.get_object("Harvestable.resources");
-			const auto types = nyan_obj.get_set("GameEntity.types");
+			const auto resource_fqon = spot.get_object("ResourceSpot.resource").get_name();
 			const bool animal = std::ranges::any_of(types, [](const auto &value) {
 				const auto name = std::dynamic_pointer_cast<nyan::ObjectValue>(value.get_ptr())->get_name();
 				return name.ends_with(".Herdable") or name.ends_with(".AnimalPrey") or name.ends_with(".AnimalPredator");
 			});
+			const bool is_tree = std::ranges::any_of(types, [](const auto &value) {
+				const auto name = std::dynamic_pointer_cast<nyan::ObjectValue>(value.get_ptr())->get_name();
+				return name.ends_with(".Tree");
+			}) or (resource_fqon == RES_WOOD_FQON and ability_obj.has("Harvestable.harvestable_by_default")
+			       and not ability_obj.get_bool("Harvestable.harvestable_by_default"));
+			int64_t gatherer_limit = 0;
+			if (ability_obj.has("Harvestable.gatherer_limit")) {
+				const auto limit = api::get_nyan_int_or_float(ability_obj, "Harvestable.gatherer_limit");
+				if (limit > 0 and limit < 1000) {
+					gatherer_limit = limit;
+				}
+			}
 			entity->resource_spot = GameEntity::ResourceSpot{
-				spot.get_name(), spot.get_object("ResourceSpot.resource").get_name(),
-				spot.get_int("ResourceSpot.starting_amount"), animal,
+				spot.get_name(), resource_fqon,
+				spot.get_int("ResourceSpot.starting_amount"), animal, is_tree, false, gatherer_limit,
 			};
 		}
 		else if (ability_obj.extends("engine.ability.type.DropSite")) {
@@ -397,6 +512,41 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 		else if (ability_obj.extends("engine.ability.type.Foundation")) {
 			foundation_ability = ability_obj;
 		}
+		else if (ability_obj.extends("engine.ability.type.TerrainRequirement")) {
+			for (const auto &entry : ability_obj.get_set("TerrainRequirement.allowed_types")) {
+				if (auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())) {
+					entity->allowed_terrain_types.push_back(ref->get_name());
+				}
+			}
+			for (const auto &entry : ability_obj.get_set("TerrainRequirement.blacklisted_terrains")) {
+				if (auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())) {
+					entity->blacklisted_terrains.push_back(ref->get_name());
+				}
+			}
+		}
+		else if (ability_obj.extends("engine.ability.type.Storage")) {
+			if (ability_obj.has("Storage.container")) {
+				const auto container = ability_obj.get_object("Storage.container");
+				if (container.has("EntityContainer.slots")) {
+					const auto slots = api::get_nyan_int_or_float(container, "EntityContainer.slots");
+					entity->transport_capacity = std::max(entity->transport_capacity, slots);
+				}
+			}
+		}
+		else if (ability_obj.extends("engine.ability.type.TradePost")) {
+			for (const auto &entry : ability_obj.get_set("TradePost.trade_routes")) {
+				if (auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())) {
+					entity->trade_post_routes.push_back(ref->get_name());
+				}
+			}
+		}
+		else if (ability_obj.extends("engine.ability.type.Trade")) {
+			for (const auto &entry : ability_obj.get_set("Trade.trade_routes")) {
+				if (auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())) {
+					entity->trader_routes.push_back(ref->get_name());
+				}
+			}
+		}
 		else if (ability_obj.extends("engine.ability.type.Create")
 		         or ability_obj.extends("engine.ability.type.Research")) {
 			const bool research = ability_obj.extends("engine.ability.type.Research");
@@ -410,20 +560,9 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 				}
 				auto kind = research ? ActionKind::Research : ActionKind::Train;
 				if (not research) {
-					const auto subject_abilities = subject.get_set("GameEntity.abilities");
-					const bool water_only = std::ranges::any_of(subject_abilities, [&](const auto &entry) {
-						const auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr());
-						const auto requirement = owner_db_view->get_object(ref->get_name());
-						if (not requirement.extends("engine.ability.type.TerrainRequirement")) {
-							return false;
-						}
-						const auto types = requirement.get_set("TerrainRequirement.allowed_types");
-						return types.size() == 1 and std::ranges::all_of(types, [](const auto &value) {
-							return std::dynamic_pointer_cast<nyan::ObjectValue>(value.get_ptr())->get_name().ends_with(".Water");
-						});
-					});
-					if (water_only) {
-						continue; // Placement and ejection currently route on land.
+					// Fishing Traps are constructed by Fishing Ships on water, not by land Villagers.
+					if (nyan_entity.ends_with(".Villager") and subject.get_name().ends_with(".FishingTrap")) {
+						continue;
 					}
 					bool eject = false;
 					for (const auto &mode : option.get_set("CreatableGameEntity.placement_modes")) {
@@ -524,10 +663,11 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 			// Collision-having entity blocks placement
 			// and pathfinding; the loader upgrades static
 			// buildings via Mission Pack override.
+			const bool blocks_path = not nyan_entity.ends_with(".Farm");
 			auto fp = component::Footprint::make_rectangle(
 				rx, ry,
 				/*blocks_placement=*/true,
-				/*blocks_pathfinding=*/true,
+				blocks_path,
 				/*is_static=*/false);
 			entity->set_footprint(fp);
 		}
@@ -565,6 +705,44 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 	if (nyan_entity.ends_with(".Trebuchet")) {
 		entity->is_transformable = true;
 		entity->action_options.push_back(ActionOption{ActionKind::Transform, "trebuchet.toggle_pack", nyan_entity, {}, 2.0});
+	}
+	if (nyan_entity.ends_with(".Dock")) {
+		add_fish_container_if_missing(entity->drop_containers);
+		const bool has_fishing_ship = std::ranges::any_of(entity->action_options, [](const auto &opt) {
+			return opt.subject.ends_with(".FishingShip");
+		});
+		if (not has_fishing_ship and (has_nyan_object(owner_db_view, FISHING_SHIP_FQON)
+		                              or has_nyan_object(owner_db_view, TRADE_COG_FQON)
+		                              or has_nyan_object(owner_db_view, GALLEY_FQON))) {
+			entity->action_options.push_back(ActionOption{
+				ActionKind::Train,
+				"synthetic.dock.fishing_ship",
+				FISHING_SHIP_FQON,
+				{{RES_WOOD_FQON, 75}},
+				40.0,
+			});
+		}
+	}
+	if (nyan_entity.ends_with(".TownCenter") or nyan_entity.ends_with(".Mill")) {
+		add_fish_container_if_missing(entity->drop_containers);
+	}
+	if (nyan_entity.ends_with(".Villager")) {
+		if (auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER)) {
+			if (not gather->find_spec(SHOREFISH_SPOT_FQON)) {
+				gather->add_spec(SHOREFISH_SPOT_FQON, {0.426, 10, RES_FOOD_FQON, FISH_CONTAINER_FQON, std::nullopt});
+			}
+		}
+	}
+	if (nyan_entity.ends_with(".FishingShip") or entity->genie_id == 13) {
+		entity->is_fishing_ship = true;
+		entity->is_ship = true;
+		populate_fishing_ship_gather(loop, owner_db_view, entity);
+	}
+	if (entity->get_path_type().ends_with(".Water")) {
+		entity->is_ship = true;
+		if (auto attack = entity->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
+			attack->use_projectile_damage = true;
+		}
 	}
 	std::ranges::sort(entity->action_options, {}, &ActionOption::subject);
 

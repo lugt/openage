@@ -72,7 +72,9 @@ def case_worker(argv: list[str]) -> None:
     started = perf_counter()
     scenario_text = args.case.read_text(encoding="utf-8")
     scenario = json.loads(scenario_text)
-    snapshot, stages = run_wallace_golden_case(scenario_text, str(args.assets), with_timings=True)
+    snapshot, stages, ai_perf_str = run_wallace_golden_case(
+        scenario_text, str(args.assets), with_timings=True, with_ai_perf=True
+    )
     if "ai" in scenario:
         operations = [line for line in snapshot.splitlines() if line.startswith("AI ms=")]
         profiles = [line for line in snapshot.splitlines() if line.startswith("AI_PROFILE ")]
@@ -118,7 +120,14 @@ def case_worker(argv: list[str]) -> None:
         replayed = run_wallace_golden_case(json.dumps(replay), str(args.assets))
         assert_snapshot(args.case.stem + "_operation_replay", snapshot, replayed, scenario["total_ticks"])
     args.result.write_text(
-        json.dumps({"snapshot": snapshot, "stages": stages, "wall_seconds": perf_counter() - started}),
+        json.dumps(
+            {
+                "snapshot": snapshot,
+                "stages": stages,
+                "wall_seconds": perf_counter() - started,
+                "ai_perf": json.loads(ai_perf_str) if ai_perf_str else None,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -199,6 +208,36 @@ def _run_cases(cases: list[Path], jobs: int, show_timings: bool, work: Path) -> 
                 if show_timings:
                     stages = " ".join(f"{name}={seconds:.3f}s" for name, seconds in result["stages"].items())
                     info("Golden %s: wall=%.3fs %s", case.stem, result["wall_seconds"], stages)
+                    ai_perf = result.get("ai_perf") or {}
+                    for prow in ai_perf.get("players", []):
+                        vis_total = prow["visibility_hits"] + prow["visibility_misses"]
+                        econ_total = prow["economy_hits"] + prow["economy_misses"]
+                        vis_pct = 100.0 * prow["visibility_hits"] / vis_total if vis_total else 100.0
+                        econ_pct = 100.0 * prow["economy_hits"] / econ_total if econ_total else 100.0
+                        top_phases = sorted(
+                            prow.get("phases", {}).items(),
+                            key=lambda item: item[1]["total_us"],
+                            reverse=True,
+                        )[:3]
+                        phase_text = " ".join(
+                            f"{pname}={pdata['total_us'] / 1000.0:.2f}ms"
+                            for pname, pdata in top_phases
+                            if pdata["total_us"] > 0
+                        )
+                        info(
+                            "  AI perf player=%d (%s): calls=%d acc=%d rej=%d total=%.2fms "
+                            "max=%.2fms vis_hit=%.1f%% econ_hit=%.1f%% %s",
+                            prow["player"],
+                            prow["strategy"],
+                            prow["invoke_calls"],
+                            prow["dispatches_accepted"],
+                            prow["dispatches_rejected"],
+                            prow["total_us"] / 1000.0,
+                            prow["max_us"] / 1000.0,
+                            vis_pct,
+                            econ_pct,
+                            phase_text,
+                        )
                 check_golden(
                     case.with_suffix(".golden"), result["snapshot"], definitions[next_compare]["total_ticks"]
                 )

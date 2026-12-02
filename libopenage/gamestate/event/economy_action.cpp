@@ -6,9 +6,11 @@
 #include <cmath>
 #include <ranges>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "coord/tile.h"
+#include "error/error.h"
 #include "event/event_loop.h"
 #include "gamestate/component/api/attack.h"
 #include "gamestate/component/api/build.h"
@@ -21,6 +23,7 @@
 #include "gamestate/component/internal/position.h"
 #include "gamestate/entity_factory.h"
 #include "gamestate/event/send_command.h"
+#include "gamestate/api/animation.h"
 #include "gamestate/api/util.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/game_state.h"
@@ -29,8 +32,12 @@
 #include "gamestate/player.h"
 #include "gamestate/system/idle.h"
 #include "gamestate/system/move.h"
+#include "pathfinding/navigation_service.h"
+#include "pathfinding/work_approach.h"
 #include "scenario/swept_aabb.h"
+#include "testing/testing.h"
 
+import openage.gamestate.naval;
 import openage.gamestate.score;
 
 namespace openage::gamestate::event {
@@ -132,6 +139,9 @@ bool can_start(const ActionOption &option, const GameState &game, const Player &
 	if (option.kind == ActionKind::Transform) {
 		return true;
 	}
+	if (option.id.starts_with("synthetic.")) {
+		return true;
+	}
 	const auto record = player.get_db_view()->get_object(option.id);
 	const auto member = option.kind == ActionKind::Research ? "ResearchableTech.condition" : "CreatableGameEntity.condition";
 	std::set<nyan::fqon_t> ancestry;
@@ -146,8 +156,13 @@ FootprintBounds bounds_at(const GameEntity &entity, const coord::phys3 &pos) {
 	return footprint.bounds();
 }
 
-bool can_place(const Map &map, const GameEntity &entity, const coord::phys3 &pos) {
-	auto nav = map.get_navigation_service();
+bool can_place(const Map &map, GameEntity &entity, const coord::phys3 &pos) {
+	if (entity.has_component(component_t::BUILD)
+	    or entity.definition.ends_with(".Dock")
+	    or entity.definition.ends_with(".FishingTrap")) {
+		return naval::is_building_terrain_valid(map, entity, pos);
+	}
+	auto nav = map.get_navigation_service(entity);
 	const auto b = bounds_at(entity, pos);
 	const auto &size = map.get_size();
 	if (not nav or b.min_x < 0 or b.min_y < 0 or b.max_x > size[0] or b.max_y > size[1]
@@ -164,61 +179,41 @@ bool can_place(const Map &map, const GameEntity &entity, const coord::phys3 &pos
 	return true;
 }
 
-std::vector<coord::phys3> neighbours(const GameEntity &site, const coord::phys3 &center) {
+std::vector<coord::phys3> neighbours(const GameEntity &site, const coord::phys3 &center, int margin = 1) {
 	const auto bounds = bounds_at(site, center);
 	std::vector<coord::phys3> result;
-	for (int y = std::floor(bounds.min_y - 1); y <= std::floor(bounds.max_y + 1); ++y) {
-		for (int x = std::floor(bounds.min_x - 1); x <= std::floor(bounds.max_x + 1); ++x) {
+	for (int y = std::floor(bounds.min_y - margin); y <= std::floor(bounds.max_y + margin); ++y) {
+		for (int x = std::floor(bounds.min_x - margin); x <= std::floor(bounds.max_x + margin); ++x) {
 			result.push_back(coord::tile{x, y}.to_phys3_center());
 		}
 	}
 	return result;
 }
 
-std::vector<coord::phys3> build_route(const Map &map, const GameEntity &worker, const coord::phys3 &from,
-                                     const GameEntity &building, const coord::phys3 &center) {
-	auto nav = map.get_navigation_service();
-	if (not nav) {
-		return {};
+std::vector<coord::phys3> build_route(const Map &map, GameEntity &worker, const coord::phys3 &from,
+                                      const GameEntity &building, const coord::phys3 &center,
+                                      const std::vector<coord::phys3> &reserved_slots = {}) {
+	if (pathfinding::is_within_work_reach(worker, from, building, center, true)) {
+		return {from};
 	}
-	const auto building_bounds = bounds_at(building, center);
-	const auto tile = from.to_tile();
-	const CellPosition start{static_cast<int>(tile.ne), static_cast<int>(tile.se)};
-	const auto fp = worker.footprint();
-	const auto occupancy = map.get_dynamic_occupancy();
-	auto traversable = [&](const coord::phys3 &a, const coord::phys3 &b) {
-		auto swept = ::openage::scenario::swept_aabb(bounds_at(worker, a), bounds_at(worker, b));
-		return not building_bounds.overlaps(swept) and occupancy->can_occupy(worker.get_id(), swept);
-	};
+	return pathfinding::plan_work_route(map, worker, from, building, center, true, reserved_slots);
+}
 
-	std::vector<coord::phys3> best;
-	for (const auto &candidate : neighbours(building, center)) {
-		const auto x = candidate.ne.to_double();
-		const auto y = candidate.se.to_double();
-		if (x < building_bounds.min_x - 1.05 or x > building_bounds.max_x + 1.05
-		    or y < building_bounds.min_y - 1.05 or y > building_bounds.max_y + 1.05
-		    or not can_place(map, worker, candidate) or building_bounds.overlaps(bounds_at(worker, candidate))) {
+bool overlaps_existing_building(const GameState &game, const GameEntity &building,
+                                const coord::phys3 &pos, const time::time_t &at) {
+	const auto target_bounds = bounds_at(building, pos);
+	for (const auto &[other_id, other] : game.get_game_entities()) {
+		if (other->is_dead() or other_id == building.get_id()) {
 			continue;
 		}
-		const auto goal = candidate.to_tile();
-		auto path = nav->request_path(start, {static_cast<int>(goal.ne), static_cast<int>(goal.se)},
-		                              {fp.radius_x(), fp.radius_y()}, [&](CellPosition a, CellPosition b) {
-			return traversable(a == start ? from : coord::tile{a.x, a.y}.to_phys3_center(),
-			                   coord::tile{b.x, b.y}.to_phys3_center());
-		});
-		if (path.waypoints.empty() or (path.waypoints.size() == 1 and not traversable(from, candidate))
-		    or (not best.empty() and path.waypoints.size() >= best.size())) {
+		if (not other->has_component(component_t::BUILD)) {
 			continue;
 		}
-		best = {from};
-		for (const auto &cell : path.waypoints | std::views::drop(1)) {
-			best.push_back(coord::tile{cell.x, cell.y}.to_phys3_center());
-		}
-		if (best.size() == 1 and from != candidate) {
-			best.push_back(candidate);
+		if (target_bounds.overlaps(bounds_at(*other, position_of(*other, at)))) {
+			return true;
 		}
 	}
-	return best;
+	return false;
 }
 
 double build_seconds(const GameEntity &worker, const nyan::Object &building) {
@@ -241,6 +236,9 @@ double build_seconds(const GameEntity &worker, const nyan::Object &building) {
 				}
 			}
 		}
+	}
+	if (worker.is_fishing_ship and building.get_name().ends_with(".FishingTrap")) {
+		return 40.0;
 	}
 	return 0;
 }
@@ -362,6 +360,36 @@ bool apply_research(GameState &game, Player &player, const ActionOption &option,
 
 } // namespace
 
+std::optional<BuildingPlacementGraphic> building_placement_graphic(
+	const GameState &game, entity_id_t builder, player_id_t owner, const nyan::fqon_t &option,
+	const time::time_t &at) {
+	if (not game.has_game_entity(builder)) {
+		return std::nullopt;
+	}
+	const auto &actor = game.get_game_entity(builder);
+	if (actor->is_dead() or actor->is_embarked() or not actor->construct_ability or owner_of(*actor, at) != owner) {
+		return std::nullopt;
+	}
+	const auto action = std::ranges::find(actor->action_options, option, &ActionOption::id);
+	if (action == actor->action_options.end() or action->kind != ActionKind::Build) {
+		return std::nullopt;
+	}
+	const auto definition = game.get_player(owner)->get_db_view()->get_object(action->subject);
+	for (const auto &ability : objects(definition, "GameEntity.abilities")) {
+		if (ability.extends("engine.ability.type.Idle")) {
+			return BuildingPlacementGraphic{action->subject, api::APIAnimation::get_ability_animation_path(ability)};
+		}
+	}
+	return BuildingPlacementGraphic{action->subject, {}};
+}
+
+coord::phys3 building_placement_center(const nyan::fqon_t &building, const coord::phys3 &position) {
+	const auto tile = position.to_tile();
+	return (building.ends_with(".Dock") or building.ends_with(".FishingTrap"))
+	           ? tile.to_phys3_center()
+	           : tile.to_phys3();
+}
+
 bool action_available(const ActionOption &option, const GameState &game, const Player &player, const time::time_t &at) {
 	return player.allows_action(option.subject)
 	    and (option.kind != ActionKind::Research or not player.has_researched(option.subject))
@@ -425,6 +453,50 @@ bool EconomyActionHandler::is_research_queued(player_id_t player, const nyan::fq
 	});
 }
 
+EconomyActionHandler::Checkpoint EconomyActionHandler::checkpoint() const {
+	std::lock_guard lock{this->jobs_mutex};
+	return {{this->jobs.begin(), this->jobs.end()}, this->next_token};
+}
+
+void EconomyActionHandler::restore_checkpoint(Checkpoint checkpoint) {
+	if (checkpoint.next_token == 0) {
+		throw Error{MSG(err) << "Invalid next production token in checkpoint"};
+	}
+	decltype(this->jobs) restored_jobs;
+	restored_jobs.reserve(checkpoint.jobs.size());
+	std::set<uint64_t> tokens;
+	for (auto &[actor, queue] : checkpoint.jobs) {
+		for (const auto &job : queue) {
+			if ((job.option.kind != ActionKind::Train and job.option.kind != ActionKind::Research
+			     and job.option.kind != ActionKind::Transform)
+			    or job.token == 0 or job.token >= checkpoint.next_token or not tokens.insert(job.token).second
+			    or not std::isfinite(job.duration) or job.duration < 0
+			    or not std::isfinite(job.option.seconds) or job.option.seconds < 0 or job.population < 0) {
+				throw Error{MSG(err) << "Invalid production job in checkpoint for actor " << actor};
+			}
+		}
+		if (not queue.empty()) {
+			restored_jobs.emplace(actor, std::move(queue));
+		}
+	}
+	std::lock_guard lock{this->jobs_mutex};
+	this->jobs.swap(restored_jobs);
+	this->next_token = checkpoint.next_token;
+}
+
+void EconomyActionHandler::cancel_player_jobs(player_id_t player) {
+	std::lock_guard lock{this->jobs_mutex};
+	for (auto it = this->jobs.begin(); it != this->jobs.end();) {
+		std::erase_if(it->second, [player](const Job &job) { return job.owner == player; });
+		if (it->second.empty()) {
+			it = this->jobs.erase(it);
+		}
+		else {
+			++it;
+		}
+	}
+}
+
 bool force_scenario_research(GameState &game, player_id_t id, const nyan::fqon_t &technology, const time::time_t &at) {
     auto player = game.get_player(id);
     if (player->has_researched(technology)) return true;
@@ -473,6 +545,7 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 							player->score_ledger.research_value += amount;
 						}
 					}
+					game->invalidate_economies();
 				}
 			}
 			else {
@@ -482,16 +555,22 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 				const auto economy = game->player_economy(owner);
 				if (economy.population + trained->population_used <= economy.population_capacity) {
 					const auto center = position_of(*actor, at);
-					auto places = neighbours(*actor, center);
-					std::ranges::stable_sort(places, {}, [&](const auto &pos) { return (pos - center).length(); });
-					for (const auto &pos : places) {
-						if (not bounds_at(*actor, center).overlaps(bounds_at(*trained, pos))
-						    and can_place(*map, *trained, pos)) {
-							this->factory->attach_entity_renderer(trained);
-							place(*game, trained, owner, pos, at);
-							success = true;
-							break;
+					auto place_from = [&](int margin) {
+						auto places = neighbours(*actor, center, margin);
+						std::ranges::stable_sort(places, {}, [&](const auto &pos) { return (pos - center).length(); });
+						for (const auto &pos : places) {
+							if (not bounds_at(*actor, center).overlaps(bounds_at(*trained, pos))
+							    and can_place(*map, *trained, pos)) {
+								this->factory->attach_entity_renderer(trained);
+								place(*game, trained, owner, pos, at);
+								return true;
+							}
 						}
+						return false;
+					};
+					success = place_from(1);
+					if (not success and trained->get_path_type().ends_with(".Water")) {
+						success = place_from(2);
 					}
 				}
 			}
@@ -540,10 +619,13 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		return;
 	}
 	const auto owner = params.get("issuer", player_id_t{});
-	if (not actor or actor->is_dead() or owner_of(*actor, at) != owner or not finished(*actor)) {
+	if (not actor or actor->is_dead() or actor->is_embarked() or owner_of(*actor, at) != owner or not finished(*actor)) {
 		return;
 	}
 	auto player = game->get_player(owner);
+	if (player->is_eliminated()) {
+		return;
+	}
 	auto feedback = [&](std::string message) { game->set_action_feedback(owner, std::move(message), false); };
 	auto error_feedback = [&](std::string message) { game->set_action_feedback(owner, std::move(message), true); };
 	if (params.check_type<entity_id_t>("repair_target")) {
@@ -623,6 +705,10 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 			feedback("Repair complete.");
 			return;
 		}
+		const auto dir = position_of(*site, at) - position_of(*actor, at);
+		if (dir.length() > 0) {
+			actor->try_get_component_as<component::Position>(component_t::POSITION)->set_angle(at, dir.to_angle());
+		}
 		actor->play_animation(*actor->repair_ability, at);
 		const auto next_hp = std::min<int64_t>(max_hp - hp - increment, static_cast<int64_t>(std::ceil(spec->rate)));
 		loop.create_event("game.economy_action", target, state, at + time::time_t::from_double(next_hp / spec->rate), {
@@ -671,7 +757,7 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 	}
 	if (params.check_type<entity_id_t>("site")) {
 		const auto site_id = params.get("site", entity_id_t{});
-		if (not actor->construct_ability or not game->has_game_entity(site_id)) {
+		if (not game->has_game_entity(site_id)) {
 			return;
 		}
 		auto site = game->get_game_entity(site_id);
@@ -680,15 +766,49 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		    or not build->ordered_by_player or not build->is_under_construction()) {
 			return;
 		}
-		if (const auto assigned = build->assignments.find(id);
-		    assigned != build->assignments.end() and assigned->second == actor->construction_order) {
+		std::set<entity_id_t> builder_ids{id};
+		if (params.check_type<std::vector<entity_id_t>>("builders")) {
+			const auto extra = params.get("builders", std::vector<entity_id_t>{});
+			builder_ids.insert(extra.begin(), extra.end());
+		}
+		const auto site_pos = position_of(*site, at);
+		const auto building_def = player->get_db_view()->get_object(site->definition);
+		std::vector<std::shared_ptr<GameEntity>> builders;
+		for (auto bid : builder_ids) {
+			if (not game->has_game_entity(bid)) {
+				continue;
+			}
+			const auto b = game->get_game_entity(bid);
+			if (b->is_dead() or b->is_embarked() or not b->construct_ability or owner_of(*b, at) != owner) {
+				continue;
+			}
+			if (const auto assigned = build->assignments.find(bid);
+			    assigned != build->assignments.end() and assigned->second == b->construction_order) {
+				continue;
+			}
+			builders.push_back(b);
+		}
+		if (builders.empty()) {
 			feedback("This villager is already constructing this building.");
 			return;
 		}
-		const auto seconds = build_seconds(*actor, player->get_db_view()->get_object(site->definition));
-		auto route = build_route(*game->get_map(), *actor, position_of(*actor, at), *site, position_of(*site, at));
-		if (std::isfinite(seconds) and seconds > 0 and not route.empty()) {
-			begin_build(loop, target, game, at, actor, *site, *build, seconds, std::move(route));
+		std::ranges::sort(builders, [&](const auto &a, const auto &b) {
+			const double da = (position_of(*a, at) - site_pos).length();
+			const double db = (position_of(*b, at) - site_pos).length();
+			return std::pair{da, a->get_id()} < std::pair{db, b->get_id()};
+		});
+		std::vector<coord::phys3> reserved_slots;
+		bool any_routed = false;
+		for (const auto &builder : builders) {
+			const auto seconds = build_seconds(*builder, building_def);
+			auto route = build_route(*game->get_map(), *builder, position_of(*builder, at), *site, site_pos, reserved_slots);
+			if (std::isfinite(seconds) and seconds > 0 and not route.empty()) {
+				reserved_slots.push_back(route.back());
+				begin_build(loop, target, game, at, builder, *site, *build, seconds, std::move(route));
+				any_routed = true;
+			}
+		}
+		if (any_routed) {
 			feedback("Construction resumed.");
 		}
 		else {
@@ -721,7 +841,8 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		if (not actor->construct_ability or not params.check_type<coord::phys3>("position")) {
 			return;
 		}
-		const auto center = params.get("position", coord::phys3{0, 0, 0}).to_tile().to_phys3();
+		const auto raw_pos = params.get("position", coord::phys3{0, 0, 0});
+		const auto center = building_placement_center(option->subject, raw_pos);
 		const auto definition = player->get_db_view()->get_object(option->subject);
 		const auto seconds = build_seconds(*actor, definition);
 		if (not std::isfinite(seconds) or seconds <= 0) {
@@ -733,6 +854,7 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		const auto visibility = game->visibility(owner);
 		const auto tile = center.to_tile();
 		if (not build or not can_place(*game->get_map(), *building, center)
+		    or overlaps_existing_building(*game, *building, center, at)
 		    or (visibility and visibility->at(tile.ne, tile.se) == TileVisibility::Unexplored)) {
 			error_feedback("Cannot build at this location.");
 			return;
@@ -751,22 +873,38 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		if (auto live = building->try_get_component_as<component::Live>(component_t::LIVE)) {
 			live->set_attribute(at, health, 1);
 		}
+		building->try_get_component_as<component::Position>(component_t::POSITION)->set_angle(
+			at, params.get("building_angle", coord::phys_angle_t{0}));
 		this->factory->attach_entity_renderer(building);
 		place(*game, building, owner, center, at);
-		begin_build(loop, target, game, at, actor, *building, *build, seconds, std::move(route));
+
 		const auto selected_helpers = params.get("builders", std::vector<entity_id_t>{});
-		const std::set<entity_id_t> helpers{selected_helpers.begin(), selected_helpers.end()};
-		for (auto helper_id : helpers) {
-			if (helper_id == id or not game->has_game_entity(helper_id)) {
+		std::set<entity_id_t> helper_ids{selected_helpers.begin(), selected_helpers.end()};
+		helper_ids.erase(id);
+		std::vector<std::shared_ptr<GameEntity>> sorted_helpers;
+		for (auto helper_id : helper_ids) {
+			if (not game->has_game_entity(helper_id)) {
 				continue;
 			}
 			const auto helper = game->get_game_entity(helper_id);
-			if (helper->is_dead() or not helper->construct_ability or owner_of(*helper, at) != owner) {
+			if (helper->is_dead() or helper->is_embarked() or not helper->construct_ability
+			    or owner_of(*helper, at) != owner) {
 				continue;
 			}
+			sorted_helpers.push_back(helper);
+		}
+		std::ranges::sort(sorted_helpers, [&](const auto &a, const auto &b) {
+			const double da = (position_of(*a, at) - center).length();
+			const double db = (position_of(*b, at) - center).length();
+			return std::pair{da, a->get_id()} < std::pair{db, b->get_id()};
+		});
+		std::vector<coord::phys3> reserved_slots{route.back()};
+		begin_build(loop, target, game, at, actor, *building, *build, seconds, std::move(route));
+		for (const auto &helper : sorted_helpers) {
 			const auto helper_seconds = build_seconds(*helper, definition);
-			auto helper_route = build_route(*game->get_map(), *helper, position_of(*helper, at), *building, center);
+			auto helper_route = build_route(*game->get_map(), *helper, position_of(*helper, at), *building, center, reserved_slots);
 			if (std::isfinite(helper_seconds) and helper_seconds > 0 and not helper_route.empty()) {
+				reserved_slots.push_back(helper_route.back());
 				begin_build(loop, target, game, at, helper, *building, *build, helper_seconds, std::move(helper_route));
 			}
 		}
@@ -855,5 +993,71 @@ time::time_t EconomyActionHandler::predict_invoke_time(const std::shared_ptr<ope
                                                         const time::time_t &at) {
 	return at;
 }
+
+namespace tests {
+
+/** Construction and preview agree on land anchors and half-tile water anchors. */
+void building_placement_anchor() {
+	const coord::phys3 cursor{5.75, 10.25, 0.0};
+	const auto land = coord::tile{5, 10}.to_phys3();
+	const auto water = coord::tile{5, 10}.to_phys3_center();
+	TESTEQUALS(building_placement_center("game.House", cursor), land);
+	TESTEQUALS(building_placement_center("game.Dock", cursor), water);
+	TESTEQUALS(building_placement_center("game.FishingTrap", cursor), water);
+	TESTEQUALS(building_placement_center("game.Dock", water), water);
+}
+
+void production_checkpoint() {
+	constexpr entity_id_t actor_id = 17;
+	constexpr player_id_t player_id = 1;
+	const nyan::fqon_t slow = "synthetic.SlowTransform";
+	const nyan::fqon_t fast = "synthetic.FastTransform";
+	const auto make_world = [&] {
+		auto loop = std::make_shared<openage::event::EventLoop>();
+		auto state = std::make_shared<GameState>(nyan::Database::create(), loop);
+		auto commander = std::make_shared<Commander>(loop);
+		auto handler = std::make_shared<EconomyActionHandler>(nullptr);
+		loop->add_event_handler(handler);
+		state->add_player(std::make_shared<Player>(player_id, state->get_db_view()));
+		auto actor = std::make_shared<GameEntity>(actor_id);
+		actor->add_component(std::make_shared<component::Ownership>(loop, player_id, time::time_t{0}));
+		actor->unpacked = false;
+		actor->action_options = {
+			{ActionKind::Transform, slow, slow, {}, 4.0},
+			{ActionKind::Transform, fast, fast, {}, 2.0},
+		};
+		state->add_game_entity(actor);
+		return std::tuple{loop, state, commander, handler, actor};
+	};
+
+	auto [loop, state, commander, handler, actor] = make_world();
+	loop->create_event(handler, commander, state, 1, {{"actor", actor_id}, {"issuer", player_id}, {"option", slow}});
+	loop->create_event(handler, commander, state, 2, {{"actor", actor_id}, {"issuer", player_id}, {"option", fast}});
+	loop->reach_time(3, state);
+	const auto checkpoint = handler->checkpoint();
+	const auto &jobs = checkpoint.jobs.at(actor_id);
+	TESTEQUALS(jobs.size(), size_t{2});
+
+	auto [new_loop, new_state, new_commander, new_handler, new_actor] = make_world();
+	new_handler->restore_checkpoint(checkpoint);
+	auto invalid = checkpoint;
+	invalid.jobs.at(actor_id).back().token = jobs.front().token;
+	TESTTHROWS(new_handler->restore_checkpoint(std::move(invalid)));
+	const auto queue = new_handler->queue_snapshot(actor_id, 3);
+	TESTEQUALS(queue.size(), size_t{2});
+	TESTEQUALS(queue.front().progress, 0.5);
+	TESTEQUALS(queue.back().option.id, fast);
+	new_loop->create_event(new_handler, new_commander, new_state, 5,
+	                       {{"actor", actor_id}, {"finish", true}, {"token", jobs.front().token}});
+	for (const time::time_t at : {4, 5, 6, 7}) {
+		loop->reach_time(at, state);
+		new_loop->reach_time(at, new_state);
+		TESTEQUALS(new_actor->unpacked, actor->unpacked);
+		TESTEQUALS(new_actor->unpacked, (at >= 5 and at < 7));
+		TESTEQUALS(new_handler->busy(actor_id), (at < 7));
+	}
+}
+
+} // namespace tests
 
 } // namespace openage::gamestate::event

@@ -4,15 +4,365 @@
 
 import importlib.util
 import io
+import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
+from multiprocessing.spawn import get_executable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .testing import assert_raises, assert_value
+from .testing import TestError, assert_raises, assert_value
+
+
+def standard_game_maps() -> None:
+    """Check seeded repeatability, balanced starts and Mission Pack round-tripping."""
+    from ..scenario import random_map
+    from ..scenario.ir import MapDefinition
+
+    generate = random_map.generate_map
+    for template in random_map.TEMPLATES:
+        for players in random_map.PLAYER_COUNTS:
+            scenario = generate(5291, 96, "丰富", players, template)
+            assert_value(len(scenario.players), players + 1)
+            assert_value(len(scenario.victory.required_removals), players - 1)
+            assert_value(len({obj.position for obj in scenario.placements}), len(scenario.placements))
+            for player in scenario.players[:-1]:
+                owned = [
+                    obj.entity_definition_fqon.rsplit(".", 1)[-1]
+                    for obj in scenario.placements
+                    if obj.player_id == player.player_id
+                ]
+                units = ["ScoutCavalry", "TownCenter", "Villager", "Villager", "Villager"]
+                assert_value(sorted(owned), units)
+            for obj in scenario.placements:
+                x, y = map(int, obj.position)
+                assert_value(0 <= x < 96 and 0 <= y < 96, True)
+                terrain = scenario.map.terrain_ids[y * 96 + x]
+                fish = obj.entity_definition_fqon.endswith(".Shorefish")
+                expected = random_map.WATER if fish else random_map.GRASS
+                assert_value(terrain, expected)
+            assert_value(random_map.SHALLOWS in scenario.map.terrain_ids, template == "河道渡口")
+    same_seed = generate(13, 128, "标准", 4, "林间空地")
+    assert_value(same_seed, generate(13, 128, "标准", 4, "林间空地"))
+    assert_value(same_seed.placements != generate(14, 128, "标准", 4, "林间空地").placements, True)
+    assert_value(len(same_seed.placements) > len(generate(13, 128, "稀少", 4, "林间空地").placements), True)
+    with assert_raises(ValueError):
+        generate(-1, 96, "标准", 2, "开阔平原")
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        modpack = root / "base/converted/de2_base"
+        modpack.mkdir(parents=True)
+        (modpack / "modpack.toml").touch()
+        overlay = root / "overlay"
+        random_map.prepare_assets(root / "base", overlay, same_seed)
+        output = overlay / "converted" / random_map.PACK_DIR / "scenario.json"
+        payload = json.loads(output.read_text(encoding="utf-8"))
+        assert_value(payload["scenario_fqon"], random_map.SCENARIO_FQON)
+        assert_value(MapDefinition.from_dump(payload["ScenarioDefinition"]["MapDefinition"]), same_seed.map)
+        assert_value((overlay / "converted/de2_base").resolve(), modpack.resolve())
+        assert_value((root / "base/converted" / random_map.PACK_DIR).exists(), False)
+
+        terrain = Path("data/terrain")
+        road = modpack / terrain / "road/graphics"
+        road.mkdir(parents=True)
+        shallows = terrain / "shallows/graphics"
+        (modpack / shallows.parent).mkdir()
+        for extension in ("terrain", "texture", "png"):
+            (road / f"texture_road.{extension}").touch()
+        river_assets = root / "river"
+        river = generate(5291, 96, "标准", 2, "河道渡口")
+        random_map.prepare_assets(root / "base", river_assets, river)
+        ford_graphic = river_assets / "converted/de2_base" / shallows / "texture_shallows.terrain"
+        assert_value(ford_graphic.resolve(), (road / "texture_road.terrain").resolve())
+        assert_value((modpack / shallows).exists(), False)
+
+
+def converted_campaign_imports() -> None:
+    """Activate a converted campaign with isolated Python module search paths."""
+    from ..config import BUILD_SRC_DIR
+
+    scripts = Path(BUILD_SRC_DIR) / "scripts"
+    with TemporaryDirectory(prefix="openage-campaign-imports-") as directory:
+        root = Path(directory) / "project"
+        launcher = root / "scripts/campaign_launcher.py"
+        catalog = root / "scripts/tech_tree/catalog.py"
+        catalog.parent.mkdir(parents=True)
+        shutil.copyfile(scripts / launcher.name, launcher)
+        shutil.copyfile(scripts / "tech_tree/catalog.py", catalog)
+
+        conversion = root / "assets/nyan/ww_mvp"
+        conversion.mkdir(parents=True)
+        (conversion / "modpack.toml").touch()
+        (conversion / "original_scene.py").write_text(
+            "from pathlib import Path\n"
+            "import sys\n"
+            "GAMEPLAY_METADATA_VERSION = 1\n"
+            "original_scene = None\n"
+            "def prepare_gameplay_graphics(*args):\n"
+            "    repo = Path(__file__).resolve().parents[3]\n"
+            "    assert sys.path.index(str(repo / 'bin')) < sys.path.index(str(repo))\n"
+            "    from scripts.tech_tree.catalog import IconExporter\n",
+            encoding="utf-8",
+        )
+        mission = root / "assets/converted/campaigns/demo/mission"
+        mission.mkdir(parents=True)
+        (mission / "scenario.json").write_text(
+            '{"ScenarioDefinition": {"original_scenario": {"gameplay_metadata_version": 1, "players": []}}}',
+            encoding="utf-8",
+        )
+        (mission / "mission_01.nyan").touch()
+
+        activate = (
+            "import runpy, sys; runpy.run_path(sys.argv[1])['activate_converted_mission']('demo', 'mission')"
+        )
+        result = subprocess.run(
+            [os.fsdecode(get_executable()), "-I", "-c", activate, str(launcher)],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            raise TestError(result.stderr)
+        active = root / "assets/converted/ww_mvp/campaign/william_wallace"
+        assert_value((active / "scenario.json").is_file(), True)
+
+
+def converted_campaign_selectable_definitions() -> None:
+    """Resolve DLC lookups and generate selectable fallback units and buildings."""
+    import gzip
+
+    from ..config import BUILD_SRC_DIR
+
+    ww_mvp = Path(BUILD_SRC_DIR) / "assets/nyan/ww_mvp"
+    sys.path.insert(0, str(ww_mvp))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "openage_original_scene_test", ww_mvp / "original_scene.py"
+        )
+        if spec is None or spec.loader is None:
+            raise RuntimeError("Cannot load original_scene.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        if sys.path and sys.path[0] == str(ww_mvp):
+            sys.path.pop(0)
+
+    with TemporaryDirectory(prefix="openage-selectable-defs-") as directory:
+        root = Path(directory)
+        original = root / "original"
+        drs = original / "resources/_common/drs/graphics"
+        drs.mkdir(parents=True)
+        for name in ("karam", "thswd", "yurt", "flag", "carch", "arrow", "galley", "tiger", "rhino"):
+            (drs / f"{name}.sld").write_bytes(b"SLD")
+
+        catalog = root / "catalog"
+        (catalog / "raw/civilizations").mkdir(parents=True)
+        graphics = [
+            {"id": 0, "file_name": "karam"},
+            {"id": 1, "file_name": "thswd"},
+            {"id": 2, "file_name": "yurt"},
+            {"id": 3, "file_name": "flag"},
+            {"id": 4, "file_name": "carch"},
+            {"id": 5, "file_name": "arrow"},
+            {"id": 6, "file_name": "galley"},
+            {"id": 7, "file_name": "tiger"},
+            {"id": 8, "file_name": "rhino"},
+        ]
+        (catalog / "raw/graphics.json.gz").write_bytes(gzip.compress(json.dumps(graphics).encode("utf-8")))
+
+        units = [None] * 1300
+        base_unit = {
+            "name": "UNIT",
+            "class_": 6,
+            "type": 70,
+            "line_of_sight": 4.0,
+            "collision_size_x": 0.2,
+            "collision_size_y": 0.2,
+            "hit_points": 40,
+            "speed": 0.9,
+            "standing_graphic": [1, -1],
+            "dying_graphic": 1,
+            "dead_fish": {"walking_graphic": 1},
+            "type_50": {"attack_graphic": 1, "displayed_attack": 9, "reload_time": 2.0},
+            "selection_effect": 0,
+            "resource_storages": [],
+        }
+        units[38] = {**base_unit, "class_": 4, "standing_graphic": [-1, -1], "speed": 0.0, "type_50": {}}
+        units[65] = {**base_unit, "class_": 9, "standing_graphic": [-1, -1], "type_50": {}}
+        units[74] = {**base_unit, "standing_graphic": [-1, -1]}
+        units[77] = {**base_unit, "hit_points": 60, "speed": 0.96, "standing_graphic": [1, -1]}
+        units[83] = {**base_unit, "class_": 4, "standing_graphic": [-1, -1], "type_50": {}}
+        units[96] = {**base_unit, "class_": 11, "standing_graphic": [-1, -1], "type_50": {}}
+        units[126] = {**base_unit, "class_": 10, "standing_graphic": [-1, -1], "type_50": {}}
+        units[293] = {**base_unit, "class_": 4, "standing_graphic": [-1, -1], "type_50": {}}
+        units[594] = {**base_unit, "class_": 58, "standing_graphic": [-1, -1], "type_50": {}}
+        units[600] = {
+            **base_unit,
+            "type": 20,
+            "class_": 30,
+            "standing_graphic": [-1, -1],
+            "selection_effect": 2,
+        }
+        units[705] = {**base_unit, "class_": 58, "standing_graphic": [-1, -1], "type_50": {}}
+        units[713] = {
+            **base_unit,
+            "type": 80,
+            "class_": 3,
+            "hit_points": 500,
+            "speed": 0.0,
+            "line_of_sight": 6.0,
+            "collision_size_x": 1.0,
+            "collision_size_y": 1.0,
+            "standing_graphic": [2, -1],
+            "dying_graphic": 2,
+            "type_50": {},
+        }
+        units[1123] = {**base_unit, "hit_points": 30, "standing_graphic": [0, -1]}
+        units[1151] = {
+            **base_unit,
+            "type": 20,
+            "class_": 30,
+            "standing_graphic": [3, -1],
+            "selection_effect": 2,
+            "speed": 0.0,
+            "type_50": {},
+        }
+        units[1291] = {
+            **base_unit,
+            "type": 70,
+            "class_": 38,
+            "standing_graphic": [-1, -1],
+            "selection_effect": 2,
+            "speed": 0.0,
+            "type_50": {},
+        }
+        units[315] = {
+            **base_unit,
+            "name": "ARROW",
+            "class_": 11,
+            "speed": 7.0,
+            "standing_graphic": [5, -1],
+            "type_50": {},
+        }
+        units[24] = {
+            **base_unit,
+            "name": "CARCH",
+            "class_": 0,
+            "hit_points": 35,
+            "speed": 0.96,
+            "standing_graphic": [4, -1],
+            "dying_graphic": 4,
+            "dead_fish": {"walking_graphic": 4},
+            "type_50": {
+                "attack_graphic": 4,
+                "displayed_attack": 5,
+                "reload_time": 2.0,
+                "max_range": 5.0,
+                "min_range": 0.0,
+                "projectile_unit_id": 315,
+                "accuracy_percent": 85,
+                "accuracy_dispersion": 0.3,
+            },
+        }
+        units[21] = {
+            **base_unit,
+            "name": "GALLY",
+            "class_": 22,
+            "hit_points": 120,
+            "speed": 1.43,
+            "standing_graphic": [6, -1],
+            "dying_graphic": 6,
+            "dead_fish": {"walking_graphic": 6},
+            "type_50": {
+                "attack_graphic": 6,
+                "displayed_attack": 6,
+                "reload_time": 3.0,
+                "max_range": 6.0,
+                "min_range": 0.0,
+                "projectile_unit_id": 315,
+                "accuracy_percent": 100,
+                "accuracy_dispersion": 0.0,
+            },
+        }
+        units[1137] = {
+            **base_unit,
+            "name": "TIGER",
+            "class_": 10,
+            "hit_points": 25,
+            "speed": 0.7,
+            "standing_graphic": [7, -1],
+            "dying_graphic": 7,
+            "dead_fish": {"walking_graphic": 7},
+            "type_50": {"attack_graphic": 7, "displayed_attack": 3, "reload_time": 2.0},
+            "resource_storages": [],
+        }
+        units[1139] = {
+            **base_unit,
+            "name": "RHINO",
+            "class_": 10,
+            "hit_points": 75,
+            "speed": 0.8,
+            "standing_graphic": [8, -1],
+            "dying_graphic": 8,
+            "dead_fish": {"walking_graphic": 8},
+            "resource_decay": 0.25,
+            "resource_storages": [{"type": 0, "amount": 400}],
+            "type_50": {},
+        }
+        (catalog / "raw/civilizations/00-gaia.json.gz").write_bytes(
+            gzip.compress(json.dumps({"units": units}).encode("utf-8"))
+        )
+
+        de2_base = root / "de2_base"
+        karam_dir = de2_base / "data/game_entity/generic/karambit_warrior"
+        (karam_dir / "graphics").mkdir(parents=True)
+        (karam_dir / "karambit_warrior.nyan").touch()
+        (karam_dir / "graphics/idle_karambit_warrior.sprite").touch()
+
+        dest = root / "dest"
+        dest.mkdir()
+        scene = {
+            "units": [{"unit_const": gid} for gid in (21, 24, 77, 713, 1123, 1137, 1139, 1151, 1291)],
+            "triggers": [],
+        }
+        with patch.object(
+            module,
+            "_sprite",
+            side_effect=lambda _o, g, _m: f"./original_entity_graphics/graphic_{g['id']}.sprite",
+        ):
+            defs = module._definitions(scene, original, dest, catalog, de2_base_dir=de2_base)
+
+        assert_value(
+            defs["1123"]["fqon"],
+            "de2_base.data.game_entity.generic.karambit_warrior.karambit_warrior.KarambitWarrior",
+        )
+        assert_value(module._wildlife_kind(units[1137]), "wolf")
+        assert_value(module._wildlife_kind(units[1139]), "prey")
+        nyan_text = (dest / "original_entities.nyan").read_text(encoding="utf-8")
+        assert_value("Unit24(archer.Archer):" in nyan_text, True)
+        assert_value("Unit24Projectile(archer_proj.Projectile0):" in nyan_text, True)
+        assert_value("ShootProjectile.max_range = 5.0" in nyan_text, True)
+        assert_value("ge_type.Archer" in nyan_text, True)
+        assert_value("Unit21(galley.Galley):" in nyan_text, True)
+        assert_value("ge_type.Warship" in nyan_text, True)
+        assert_value("ge_type.AnimalPredator" in nyan_text, True)
+        assert_value("ge_type.AnimalPrey" in nyan_text, True)
+        assert_value("Unit77(militia.Militia):" in nyan_text, True)
+        assert_value("militia.Militia.SelectableSelf" in nyan_text, True)
+        assert_value("militia.Militia.SelectableOthers" in nyan_text, True)
+        assert_value("Unit713(house.House):" in nyan_text, True)
+        assert_value("house.House.Selectable" in nyan_text, True)
+        assert_value("AttributeSetting.starting_value = 500.0" in nyan_text, True)
+        unit1151_block = nyan_text.split("Unit1151(")[1].split("\nUnit")[0]
+        assert_value("Selectable" in unit1151_block, False)
+        unit1291_block = nyan_text.split("Unit1291(")[1].split("\nUnit")[0]
+        assert_value("Selectable" in unit1291_block, False)
 
 
 def launch_contracts() -> None:
@@ -38,10 +388,168 @@ def launch_contracts() -> None:
         assert_value(converter[converter.index("--source-dir") + 1], str(Path(options.source_dir).resolve()))
         assert_value(converter[converter.index("--output-dir") + 1], str(Path(options.output_dir).resolve()))
         assert_value(module.GAME_MODES[options.game_mode], "marching")
+        standard = module.Options(game_mode=module.STANDARD_GAME, standard_players=3)
+        opponents = module.build_ai_config(standard)["players"]
+        assert_value([ai["player"] for ai in opponents], [1, 2])
+        assert_value([ai["strategy"] for ai in opponents], ["hd_3_6_ai", "hd_3_6_ai"])
+        standard.ai = {
+            "standard": {
+                "players": {
+                    "1": {"enabled": False},
+                    "2": {"enabled": True, "strategy": "hd_reference", "difficulty": "hard"},
+                    "7": {"enabled": True, "strategy": "hd_3_5_ai", "difficulty": "easy"},
+                }
+            }
+        }
+        assert_value(
+            module.build_ai_config(standard)["players"],
+            [{"player": 2, "strategy": "hd_reference", "difficulty": "hard"}],
+        )
+        overlay = Path("/private generated map/assets")
+        command = module.build_plan(standard, "game", Path("ai.json"), overlay)[-1]
+        assert_value(command[command.index("--asset-dir") + 1], str(overlay.resolve()))
+        assert_value(command[command.index("--scenario-fqon") + 1], module.random_map.SCENARIO_FQON)
+        assert_value(command[command.index("--modpacks") + 1], "de2_base")
         options.ignore_user_input = True
         campaign = module.build_plan(options, "game")[-1]
         assert_value("--ignore-user-input" in campaign, True)
         assert_value(campaign[campaign.index("--game-args") + 1], "--window-size")
+        assert_value(module.build_ai_config(options), None)
+        with TemporaryDirectory(prefix="openage-launcher-ai-") as temporary:
+            root = Path(temporary)
+            pack = root / "assets/converted/campaigns/cam1/mission1/scenario.json"
+            pack.parent.mkdir(parents=True)
+            mission = root / "AI mission tasks.json"
+            mission.write_text('{"tasks":[]}', encoding="utf-8")
+            pack.write_text(
+                json.dumps(
+                    {
+                        "ScenarioDefinition": {
+                            "MapDefinition": {"width": 120, "height": 80},
+                            "VictoryDefinition": {"kind": "original-triggers"},
+                            "fog_of_war": True,
+                            "share_allied_vision": False,
+                            "original_scenario": {
+                                "players": [
+                                    {"player_id": 0, "runtime_id": 2},
+                                    {
+                                        "player_id": 2,
+                                        "runtime_id": 1,
+                                        "civilization": "FRANKISH-CIV",
+                                        "food": 250,
+                                    },
+                                ],
+                            },
+                            "players": [
+                                {
+                                    "PlayerDefinition.player_id": player,
+                                    "PlayerDefinition.name": name,
+                                    "PlayerDefinition.starting_resources": [["resource.Wood", 500]],
+                                }
+                                for player, name in enumerate(("Human", "English", "Gaia", "Ally"))
+                            ],
+                            "EntityPlacement": [
+                                {
+                                    "PlayerId": 1,
+                                    "ScenarioObjectId": "guard",
+                                    "entity_definition_fqon": "units.Militia",
+                                },
+                            ],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            profile = {
+                "enabled": True,
+                "strategy": "hd_reference",
+                "difficulty": "hard",
+                "workers": 42,
+                "attacks": False,
+                "protected_instances": ["guard"],
+                "mission_file": str(mission),
+            }
+            options.ai["campaign/cam1/mission1"] = {
+                "population_limit": 150,
+                "players": {
+                    "1": profile,
+                    "3": {"enabled": True, "strategy": "hd_3_6_ai", "difficulty": "easy"},
+                },
+            }
+            options.campaign_category = "Campaign"
+            options.campaign_id = "cam1"
+            options.mission_id = "mission1"
+            with patch.object(module, "ROOT", root):
+                scene = module.load_ai_scene(options)
+                assert_value(scene.slots, {0: "Human", 1: "English", 3: "Ally"})
+                assert_value(scene.map_size, (120, 80))
+                assert_value(
+                    (scene.victory, scene.fog, scene.allied_vision), ("original-triggers", True, False)
+                )
+                assert_value(scene.civilizations, {1: "Frankish"})
+                assert_value(scene.starting_resources[1], {"food": 250})
+                assert_value(scene.starting_resources[3], {"wood": 500})
+                choices = module.game_choices(
+                    {
+                        "categories": [{"id": "category", "title": "Campaign"}],
+                        "campaigns": [
+                            {
+                                "id": "cam1",
+                                "title": "Campaign Name",
+                                "category": "category",
+                                "missions": [
+                                    {"id": "mission1", "title": "First", "status": "converted"},
+                                    {"id": "mission2", "title": "Second", "status": "unsupported"},
+                                ],
+                            }
+                        ],
+                    }
+                )
+                assert_value(
+                    choices["Campaign Name · First"],
+                    {
+                        "campaign_category": "Campaign",
+                        "campaign_id": "cam1",
+                        "mission_id": "mission1",
+                    },
+                )
+                assert_value("Campaign Name · Second" in choices, False)
+                config = module.build_ai_config(options)
+                assert_value(
+                    config,
+                    {
+                        "population_limit": 150,
+                        "players": [
+                            {
+                                "player": 1,
+                                "strategy": "hd_reference",
+                                "difficulty": "hard",
+                                "workers": 42,
+                                "attacks": False,
+                                "protected_instances": ["guard"],
+                                "mission": {"tasks": []},
+                            },
+                            {"player": 3, "strategy": "hd_3_6_ai", "difficulty": "easy"},
+                        ],
+                    },
+                )
+                config_path = root / "generated AI.json"
+                command = module.build_plan(options, "game", config_path)[-1]
+                assert_value(command[command.index("--ai-config") + 1], str(config_path))
+                assert_value(command.index("--game-args") < command.index("--ai-config"), True)
+                settings_path = root / "settings.json"
+                settings_path.write_text(json.dumps({"ai": options.ai}), encoding="utf-8")
+                assert_value(module.load_options(settings_path).ai, options.ai)
+                profile["protected_instances"] = ["missing"]
+                with assert_raises(ValueError):
+                    module.build_ai_config(options)
+                options.mission_id = "mission2"
+                assert_value(module.build_ai_config(options), None)
+            options.campaign_category = module.BUILTIN_CATEGORY
+            options.campaign_id = options.mission_id = ""
+            command = module.build_plan(options, "game", config_path)[-1]
+            assert_value(command[command.index("--ai-config") + 1], str(config_path))
+            assert_value(command.index("--game-args") < command.index("--ai-config"), True)
         from ..__main__ import main as cli_main
 
         with patch("openage.main.main.main", return_value=0) as launch_game:

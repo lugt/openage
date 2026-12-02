@@ -24,6 +24,9 @@ const nyan::Object *Gather::find_ability(const nyan::fqon_t &spot) const {
 	if (found != this->abilities.end()) {
 		return &found->second;
 	}
+	if (this->abilities.empty()) {
+		return nullptr;
+	}
 	const auto view = this->get_ability().get_view();
 	const auto definition = view->get_object(spot);
 	const nyan::Object *result = nullptr;
@@ -42,6 +45,48 @@ const nyan::Object *Gather::find_ability(const nyan::fqon_t &spot) const {
 		result = &ability;
 	}
 	return result;
+}
+
+void Gather::add_spec(const nyan::fqon_t &spot, GatherSpec spec) {
+	this->specs.insert_or_assign(spot, std::move(spec));
+}
+
+std::optional<GatherSpec> Gather::find_spec(const nyan::fqon_t &spot) const {
+	if (const auto *ability = this->find_ability(spot)) {
+		GatherSpec spec;
+		spec.rate = ability->get_object("Gather.gather_rate").get_float("ResourceRate.rate");
+		const auto container = ability->get_object("Gather.container");
+		spec.capacity = container.get_int("ResourceContainer.max_amount");
+		spec.container = container.get_name();
+		if (container.has("ResourceContainer.resource")) {
+			spec.resource = container.get_object("ResourceContainer.resource").get_name();
+		}
+		spec.ability = *ability;
+		return spec;
+	}
+	if (const auto found = this->specs.find(spot); found != this->specs.end()) {
+		return found->second;
+	}
+	const auto view = this->get_ability().get_view();
+	try {
+		const auto definition = view->get_object(spot);
+		std::optional<GatherSpec> result;
+		nyan::fqon_t selected;
+		for (const auto &[target, spec] : this->specs) {
+			if (not definition.extends(target)) {
+				continue;
+			}
+			if (result and view->get_object(selected).extends(target)) {
+				continue;
+			}
+			selected = target;
+			result = spec;
+		}
+		return result;
+	}
+	catch (...) {
+		return std::nullopt;
+	}
 }
 
 } // namespace openage::gamestate::component

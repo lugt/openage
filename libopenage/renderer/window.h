@@ -4,9 +4,11 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <QObject>
+#include <QPointF>
 
 #include "renderer/renderer.h"
 #include "renderer/types.h"
@@ -75,6 +77,9 @@ public:
 	 * @return (width, height) as a size-2 vector.
 	 */
 	const util::Vector2s &get_size() const;
+
+	/** Pointer position in logical window pixels, even when QML handles the event. */
+	std::optional<QPointF> get_pointer_position() const;
 
 	/**
 	 * Get the scaling factor of the window.

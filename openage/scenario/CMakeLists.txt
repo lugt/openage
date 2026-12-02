@@ -1,10 +1,7 @@
 # openage scenario python package.
 #
-# This package contains the Mission 1 Scenario IR loader + dump
-# validator + writer + native-loader bridge used by the P1.4 tests
-# and the P2.x work. It is pure Python (no Cython bindings) and
-# ships NOINSTALL because the engine runtime does not need it; it is
-# consumed only by `pytest` and developer-side verifiers.
+# The desktop launcher, scenario tools and tests use this pure Python package.
+# The engine consumes the exported Mission Packs directly.
 add_py_modules(
 	__init__.py
 	NOINSTALL dumps.py
@@ -13,6 +10,7 @@ add_py_modules(
 	NOINSTALL de2_save_map.py
 	NOINSTALL ir.py
 	NOINSTALL loader.py
+	NOINSTALL random_map.py
 	NOINSTALL terrain.py
 	NOINSTALL validation.py
 	NOINSTALL writer.py

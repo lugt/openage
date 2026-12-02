@@ -185,6 +185,12 @@ void simulation_demo_7(const util::Path &path) {
 	WW1_ASSERT(not nav.is_walkable({9, 6}) && nav.is_walkable({8, 6}),
 	           "land navigation did not distinguish water and grass");
 	Map edge_map{state, terrain};
+	edge_map.set_terrain_navigation(occupancy, std::vector<component::FootprintBounds>{});
+	const auto &water_navigation = edge_map.get_navigation_service("de2_base.data.util.path_type.types.Water");
+	WW1_ASSERT(water_navigation->grid()->is_walkable({9, 6})
+	           && not water_navigation->grid()->is_walkable({8, 6})
+	           && not water_navigation->grid()->is_walkable({10, 6}),
+	           "water navigation did not distinguish water, grass and the map edge");
 	auto grid_id = edge_map.get_grid_id("de2_base.data.util.path_type.types.Land");
 	auto costs = edge_map.get_pathfinder()->get_grid(grid_id)->get_sector(1)->get_cost_field();
 	WW1_ASSERT(costs->get_cost(1, 6) == path::COST_IMPASSABLE
@@ -406,15 +412,32 @@ void simulation_demo_7(const util::Path &path) {
 		event_loop->create_event("game.diplomacy", commander, state, time::time_t::zero(), change);
 		event_loop->reach_time(time::time_t::zero(), state);
 		const auto private_view = state->visibility(0);
-		WW1_ASSERT(state->get_stance(1, 0) == DiplomaticStance::Ally
+		WW1_ASSERT(state->get_stance(0, 1) == DiplomaticStance::Ally
+		           and state->get_stance(1, 0) == DiplomaticStance::Enemy
 		           and private_view and private_view->tiles == initial_view->tiles,
-		           "An alliance should not share sight by default");
+		           "A diplomacy order should change only the issuing player's stance");
 
+		// Keep the existing third player's shared sight in the comparison baseline.
+		state->set_stance(0, 1, DiplomaticStance::Enemy);
 		state->enable_fog(true);
 		state->update_visibility(time::time_t::zero());
+		const auto before_alliance = state->visibility(0);
+		if (not before_alliance) {
+			WW1_ASSERT(false, "Enabling allied vision lost the visibility snapshot");
+			return;
+		}
+		event_loop->create_event("game.diplomacy", commander, state, time::time_t::zero(), change);
+		event_loop->reach_time(time::time_t::zero(), state);
+		const auto unilateral_view = state->visibility(0);
+		WW1_ASSERT(unilateral_view and unilateral_view->tiles == before_alliance->tiles,
+		           "A unilateral ally stance should not reveal the other player's surroundings");
+		event_loop->create_event("game.diplomacy", commander, state, time::time_t::zero(), {
+			{"source", player_id_t{1}}, {"target", player_id_t{0}}, {"stance", DiplomaticStance::Ally},
+		});
+		event_loop->reach_time(time::time_t::zero(), state);
 		const auto allied_view = state->visibility(0);
-		WW1_ASSERT(allied_view and allied_view->at(1, 8) == TileVisibility::Visible,
-		           "Explicit allied vision did not reveal the ally's surroundings");
+		WW1_ASSERT(allied_view and allied_view->tiles != before_alliance->tiles,
+		           "Mutual allied vision did not reveal the ally's surroundings");
 		if (not allied_view) {
 			return;
 		}
@@ -428,15 +451,16 @@ void simulation_demo_7(const util::Path &path) {
 			return;
 		}
 		bool retained_exploration = false;
-		for (size_t index = 0; index < initial_view->tiles.size(); ++index) {
-			if (initial_view->tiles[index] == TileVisibility::Unexplored
+		for (size_t index = 0; index < before_alliance->tiles.size(); ++index) {
+			if (before_alliance->tiles[index] == TileVisibility::Unexplored
 			    and allied_view->tiles[index] == TileVisibility::Visible
 			    and neutral_view->tiles[index] == TileVisibility::Explored) {
 				retained_exploration = true;
 			}
 		}
-		WW1_ASSERT(retained_exploration and state->get_stance(1, 0) == DiplomaticStance::Neutral,
-		           "Ally sight was not shared or explored tiles were lost when the alliance ended");
+		WW1_ASSERT(retained_exploration and state->get_stance(0, 1) == DiplomaticStance::Neutral
+		           and state->get_stance(1, 0) == DiplomaticStance::Ally,
+		           "Ending a mutual alliance should retain exploration and the reverse stance");
 		state->enable_fog();
 
 		const auto attacker = state->get_entity_id_by_instance("ScottishReinforcement");
@@ -464,6 +488,9 @@ void simulation_demo_7(const util::Path &path) {
 
 		change["stance"] = DiplomaticStance::Enemy;
 		event_loop->create_event("game.diplomacy", commander, state, time::time_t::zero(), change);
+		event_loop->create_event("game.diplomacy", commander, state, time::time_t::zero(), {
+			{"source", player_id_t{1}}, {"target", player_id_t{0}}, {"stance", DiplomaticStance::Enemy},
+		});
 		event_loop->reach_time(time::time_t::zero(), state);
 
 		const auto foundation_id = state->get_entity_id_by_instance("ScottishConstruction");

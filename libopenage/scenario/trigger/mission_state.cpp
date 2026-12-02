@@ -67,10 +67,7 @@ std::vector<std::string> MissionState::registered_objectives() const {
 
 
 void MissionState::declare_victory(const std::string &reason) {
-	if (this->lifecycle_ == MissionLifecycle::VICTORY) {
-		// A duplicate declare_victory is a no-op. The
-		// spec says "completion 幂等"; a victory is a
-		// terminal state.
+	if (this->lifecycle_ != MissionLifecycle::RUNNING) {
 		return;
 	}
 	this->lifecycle_ = MissionLifecycle::VICTORY;
@@ -79,6 +76,28 @@ void MissionState::declare_victory(const std::string &reason) {
 	                    << reason << "' lifecycle=VICTORY");
 	if (this->victory_listener_) {
 		this->victory_listener_(reason);
+	}
+}
+
+
+void MissionState::declare_defeat(const std::string &reason) {
+	if (this->lifecycle_ != MissionLifecycle::RUNNING) {
+		return;
+	}
+	this->lifecycle_ = MissionLifecycle::DEFEAT;
+	this->defeat_reason_ = reason;
+	log::log(MSG(info) << "MissionState::declare_defeat: reason='"
+	                    << reason << "' lifecycle=DEFEAT");
+	if (this->defeat_listener_) {
+		this->defeat_listener_(reason);
+	}
+}
+
+void MissionState::restore_before_resignation() {
+	if (this->lifecycle_ == MissionLifecycle::DEFEAT) {
+		this->lifecycle_ = MissionLifecycle::RUNNING;
+		this->defeat_reason_.clear();
+		this->notify_progress();
 	}
 }
 

@@ -187,7 +187,7 @@ void load_mission_pack_into_game_state(
 	// to the NavigationService. Accumulated in the placement loop
 	// below so we don't have to re-derive each building's bounds
 	// from the StaticOccupancyGrid (which only knows cell ids).
-	std::vector<openage::gamestate::component::FootprintBounds>
+	std::map<entity_id_t, openage::gamestate::component::FootprintBounds>
 		static_obstacles;
 
 	log::log(MSG(info) << "load_mission_pack_into_game_state: placement "
@@ -253,6 +253,12 @@ void load_mission_pack_into_game_state(
 			                             "de2_base.data.util.resource.types.Wood",
 			                             "de2_base.data.util.resource.types.Gold"}) {
 				player->spend(resource, player->get_resource(resource));
+			}
+		}
+		if (pack.source == "standard-game") {
+			player->is_gaia = p.name == "Gaia";
+			for (const auto &[resource, amount] : p.starting_resources) {
+				player->set_resource(resource, amount);
 			}
 		}
 		players_by_id[p.player_id] = player;
@@ -424,7 +430,7 @@ void load_mission_pack_into_game_state(
 				}
 				// P4.4C: record the bounds for the NavigationService
 				// so the A* can inflate them per-mover.
-				static_obstacles.push_back(pf.requested_bounds);
+				static_obstacles.emplace(req.entity, pf.requested_bounds);
 			}
 		}
 
@@ -504,11 +510,7 @@ void load_mission_pack_into_game_state(
 	// in the placement loop above; the loader is the single
 	// source of truth for which placements blocked which cells.
 	{
-		auto nav_grid = std::make_shared<
-			openage::gamestate::scenario::TerrainNavigationGrid>(
-				occ, map->get_terrain());
-		map->set_navigation_service(nav_grid,
-			std::move(static_obstacles));
+		map->set_terrain_navigation(occ, static_obstacles);
 		log::log(MSG(info) << "load_mission_pack_into_game_state: "
 		                   << "NavigationService ready (static_obstacles="
 		                   << map->get_navigation_service()->static_obstacle_count()

@@ -143,6 +143,7 @@ public:
 	void configure_ai(const std::string &json);
 	/** Canonical submitted AI operations, for headless regression tests. */
 	std::string ai_trace() const;
+	std::string ai_perf_report() const;
 	std::string ai_snapshot(time::time_t at) const;
 	bool has_ai() const { return not this->computer_players.empty(); }
 

@@ -144,6 +144,18 @@ void hud_clicks(bool native = false) {
 	QObject::connect(&hud, &HudQmlAdapter::stop_requested, [&stops] {
 		++stops;
 	});
+	int unloads = 0;
+	int resignations = 0;
+	int market_orders = 0;
+	QObject::connect(&hud, &HudQmlAdapter::unload_transport_requested, [&unloads] { ++unloads; });
+	QObject::connect(&hud, &HudQmlAdapter::resign_requested, [&resignations] { ++resignations; });
+	QObject::connect(&hud, &HudQmlAdapter::market_exchange_requested,
+	                 [&market_orders](const QString &commodity, bool buy, int lots) {
+		TESTEQUALS(commodity.toStdString(), "stone");
+		TESTEQUALS(buy, false);
+		TESTEQUALS(lots, 1);
+		++market_orders;
+	});
 	for (const auto size : {QSize{1280, 720}, QSize{960, 640}}) {
 		window.resize(size);
 		root->setSize(size);
@@ -193,6 +205,23 @@ void hud_clicks(bool native = false) {
 		TESTEQUALS(requested.toStdString(), "barracks");
 		hud.set_selection_details({QVariantMap{{"id", 2}, {"name", "Villager"}}}, actions, 0, true, {});
 		TESTEQUALS(hud.command_page().isEmpty(), true);
+		hud.set_commerce_selection(true, 2, 5);
+		const int previous_orders = market_orders;
+		const int previous_unloads = unloads;
+		click("Sell · 91");
+		click("Unload passengers (2/5)");
+		TESTEQUALS(market_orders, previous_orders + 1);
+		TESTEQUALS(unloads, previous_unloads + 1);
+		hud.set_commerce_selection(false, 0, 0);
+
+		hud.openMenu();
+		const int previous_resignations = resignations;
+		click("Resign");
+		TESTEQUALS(hud.menu_page().toStdString(), "resign");
+		TESTEQUALS(resignations, previous_resignations);
+		click("Confirm resignation");
+		TESTEQUALS(resignations, previous_resignations + 1);
+		TESTEQUALS(hud.menu_open(), false);
 		if (native_window) {
 			hud.openChat();
 			polish();
@@ -267,9 +296,9 @@ void automation_input() {
 	TESTEQUALS(ordinary.pop_events().size(), 2);
 }
 
-/** Wheel/trackpad classification, modifier-key drag selection, and focus-loss queueing. */
+/** Wheel/trackpad classification and focus-loss queueing. */
 void input_edge_cases() {
-	// 1. Wheel & trackpad delta classification
+	// Wheel and trackpad delta classification.
 	QWheelEvent wheel_up{QPointF{10, 10}, QPointF{10, 10}, QPoint{}, QPoint{0, 120},
 	                     Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false};
 	QWheelEvent wheel_down{QPointF{10, 10}, QPointF{10, 10}, QPoint{}, QPoint{0, -120},
@@ -290,35 +319,7 @@ void input_edge_cases() {
 	TESTEQUALS(input::Event{trackpad_up}.cc.code, 1);
 	TESTEQUALS(input::Event{trackpad_down}.cc.code, -1);
 
-	// 2. HUD drag controller must tolerate modifiers pressed before or mid-drag
-	auto hud_ctrl = std::make_shared<input::hud::Controller>();
-	auto hud_ctx = std::make_shared<input::hud::BindingContext>();
-	input::hud::setup_defaults(hud_ctx, nullptr);
-
-	QMouseEvent lmb_press{QEvent::MouseButtonPress, QPointF{100, 100}, QPointF{100, 100},
-	                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
-	QMouseEvent shift_move{QEvent::MouseMove, QPointF{220, 180}, QPointF{220, 180},
-	                       Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier};
-	QMouseEvent shift_release{QEvent::MouseButtonRelease, QPointF{220, 180}, QPointF{220, 180},
-	                          Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier};
-
-	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{lmb_press}, coord::input{100, 100}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
-	TESTEQUALS(hud_ctrl->get_drag_entity() != nullptr, true);
-	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{shift_move}, coord::input{220, 180}, coord::input_delta{120, 80}, {}}, hud_ctx), true);
-	TESTEQUALS(hud_ctrl->get_drag_entity()->is_changed(), true);
-	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{shift_release}, coord::input{220, 180}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
-	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
-
-	QMouseEvent ctrl_press{QEvent::MouseButtonPress, QPointF{50, 60}, QPointF{50, 60},
-	                       Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier};
-	QMouseEvent ctrl_release{QEvent::MouseButtonRelease, QPointF{90, 90}, QPointF{90, 90},
-	                         Qt::LeftButton, Qt::NoButton, Qt::ControlModifier};
-	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{ctrl_press}, coord::input{50, 60}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
-	TESTEQUALS(hud_ctrl->get_drag_entity() != nullptr, true);
-	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{ctrl_release}, coord::input{90, 90}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
-	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
-
-	// 3. WindowEventHandler must queue Leave, FocusOut, and WindowDeactivate
+	// Leave, FocusOut, and WindowDeactivate must reach the window callbacks.
 	renderer::WindowEventHandler handler{false, false};
 	QEvent leave{QEvent::Leave};
 	QFocusEvent focus_out{QEvent::FocusOut, Qt::ActiveWindowFocusReason};
@@ -331,6 +332,90 @@ void input_edge_cases() {
 	TESTEQUALS(queued[0]->type(), QEvent::Leave);
 	TESTEQUALS(queued[1]->type(), QEvent::FocusOut);
 	TESTEQUALS(queued[2]->type(), QEvent::WindowDeactivate);
+}
+
+/** Verify click jitter, drag cleanup, and HUD/game button ownership without a native window. */
+void mouse_selection_regression() {
+	// Modifier changes during a gesture must not strand its preview.
+	auto hud_ctrl = std::make_shared<input::hud::Controller>();
+	auto hud_ctx = std::make_shared<input::hud::BindingContext>();
+	input::hud::setup_defaults(hud_ctx);
+
+	QMouseEvent lmb_press{QEvent::MouseButtonPress, QPointF{100, 100}, QPointF{100, 100},
+	                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+	QMouseEvent slight_move{QEvent::MouseMove, QPointF{101, 101}, QPointF{101, 101},
+	                        Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+	QMouseEvent shift_move{QEvent::MouseMove, QPointF{220, 180}, QPointF{220, 180},
+	                       Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier};
+	QMouseEvent shift_release{QEvent::MouseButtonRelease, QPointF{220, 180}, QPointF{220, 180},
+	                          Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier};
+
+	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{lmb_press}, coord::input{100, 100}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
+	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
+	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{slight_move}, coord::input{101, 101}, coord::input_delta{1, 1}, {}}, hud_ctx), true);
+	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
+	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{shift_move}, coord::input{220, 180}, coord::input_delta{120, 80}, {}}, hud_ctx), true);
+	TESTEQUALS(hud_ctrl->get_drag_entity() != nullptr, true);
+	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{shift_release}, coord::input{220, 180}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
+	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
+
+	QMouseEvent ctrl_press{QEvent::MouseButtonPress, QPointF{50, 60}, QPointF{50, 60},
+	                       Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier};
+	QMouseEvent ctrl_release{QEvent::MouseButtonRelease, QPointF{90, 90}, QPointF{90, 90},
+	                         Qt::LeftButton, Qt::NoButton, Qt::ControlModifier | Qt::AltModifier};
+	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{ctrl_press}, coord::input{50, 60}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
+	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
+	TESTEQUALS(hud_ctrl->process(input::event_arguments{input::Event{ctrl_release}, coord::input{90, 90}, coord::input_delta{0, 0}, {}}, hud_ctx), true);
+	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
+	hud_ctrl->start_selection({100, 100});
+	hud_ctrl->move_selection({180, 190});
+	TESTEQUALS(hud_ctrl->get_drag_entity() != nullptr, true);
+	hud_ctrl->cancel_selection();
+	hud_ctrl->move_selection({220, 180});
+	TESTEQUALS(hud_ctrl->get_drag_entity() == nullptr, true);
+
+	// Model the acceptance flags Qt Quick sets after delivering each event.
+	renderer::WindowEventHandler router{false, false};
+	router.eventFilter(nullptr, &lmb_press);
+	lmb_press.accept();
+	TESTEQUALS(router.get_pointer_position().value() == lmb_press.position(), true);
+	router.route_input(lmb_press);
+	shift_move.ignore();
+	router.route_input(shift_move);
+	shift_release.ignore();
+	router.route_input(shift_release);
+	TESTEQUALS(router.pop_events().empty(), true);
+
+	lmb_press.ignore();
+	router.route_input(lmb_press);
+	shift_move.accept();
+	router.route_input(shift_move);
+	shift_release.accept();
+	const QPointF window_release{250, 200};
+	router.route_input(shift_release, window_release);
+	const auto map_drag = router.pop_events();
+	TESTEQUALS(map_drag.size(), 3);
+	TESTEQUALS(map_drag.back()->type(), QEvent::MouseButtonRelease);
+	TESTEQUALS(static_cast<const QMouseEvent &>(*map_drag.back()).position() == window_release, true);
+
+	router.route_input(lmb_press);
+	QMouseEvent hover{QEvent::MouseMove, QPointF{220, 180}, QPointF{220, 180},
+	                  Qt::NoButton, Qt::NoButton, Qt::NoModifier};
+	hover.accept();
+	router.route_input(hover);
+	router.route_input(shift_release);
+	const auto interrupted_drag = router.pop_events();
+	TESTEQUALS(interrupted_drag.size(), 2);
+	TESTEQUALS(interrupted_drag.back()->type(), QEvent::MouseMove);
+
+	router.route_input(lmb_press);
+	QFocusEvent focus_out{QEvent::FocusOut, Qt::ActiveWindowFocusReason};
+	router.eventFilter(nullptr, &focus_out);
+	TESTEQUALS(router.get_pointer_position().has_value(), false);
+	router.route_input(shift_release);
+	const auto unfocused_drag = router.pop_events();
+	TESTEQUALS(unfocused_drag.size(), 2);
+	TESTEQUALS(unfocused_drag.back()->type(), QEvent::FocusOut);
 }
 
 } // namespace openage::presenter::tests

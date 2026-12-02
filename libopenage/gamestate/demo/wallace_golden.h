@@ -11,6 +11,9 @@ class Path;
 
 namespace openage::gamestate::tests {
 
-std::string run_wallace_golden(const util::Path &path, const std::string &scenario_json, std::vector<double> &timings);
+std::string run_wallace_golden(const util::Path &path,
+                               const std::string &scenario_json,
+                               std::vector<double> &timings,
+                               std::string &ai_perf_json);
 
 } // namespace openage::gamestate::tests

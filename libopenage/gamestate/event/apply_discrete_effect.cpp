@@ -4,6 +4,7 @@
 
 #include <nyan/nyan.h>
 
+#include "error/error.h"
 #include "event/event_loop.h"
 #include "gamestate/component/api/live.h"
 #include "gamestate/component/api/build.h"
@@ -40,6 +41,7 @@ void ApplyDiscreteEffectHandler::invoke(
 	const param_map &params) {
 
 	auto gstate = std::dynamic_pointer_cast<openage::gamestate::GameState>(state);
+	ENSURE(gstate != nullptr, "ApplyDiscreteEffectHandler requires non-null GameState.");
 
 	auto target_id = params.get("target_id", openage::gamestate::entity_id_t{0});
 	auto amount = params.get("amount", static_cast<int64_t>(0));
@@ -57,8 +59,9 @@ void ApplyDiscreteEffectHandler::invoke(
 	}
 
 	auto entity = gstate->get_game_entity(target_id);
-	auto live = std::dynamic_pointer_cast<openage::gamestate::component::Live>(
-		entity->get_component(openage::gamestate::component::component_t::LIVE));
+	ENSURE(entity != nullptr, "ApplyDiscreteEffectHandler retrieved null entity for id " << target_id);
+	auto live = entity->try_get_component_as<openage::gamestate::component::Live>(
+		openage::gamestate::component::component_t::LIVE);
 	if (not live) {
 		log::log(MSG(warn) << "ApplyDiscreteEffectHandler: target " << target_id
 		                   << " has no Live component at t=" << time

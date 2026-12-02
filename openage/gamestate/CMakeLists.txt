@@ -1,4 +1,5 @@
 add_cython_modules(
+	save_dump.pyx
 	tests.pyx
 )
 

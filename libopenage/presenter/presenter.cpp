@@ -309,6 +309,7 @@ void Presenter::init_graphics() {
 			this->asset_manager,
 			this->time_loop->get_clock());
 		this->render_passes.push_back(this->world_renderer->get_render_pass());
+		this->render_passes.push_back(this->world_renderer->get_placement_render_pass());
 
 		// Drag selection box and health bar overlays (composited above units/buildings, under GUI)
 		this->render_passes.push_back(this->hud_renderer->get_render_pass());
@@ -350,7 +351,8 @@ void Presenter::init_gui() {
 			this->mission_hud = std::make_shared<HudQmlAdapter>();
 			this->mission_hud->attach(*this->selection_model, *this->simulation);
 
-			// Center on the placed entities.
+			// Start scenario objectives at the local base when one is marked by instructions.
+			const bool focus_local = runtime->original_scenario() or not runtime->mission_state().instruction().empty();
 			const coord::scene3 origin{0, 0, 0};
 			coord::scene3_delta center{0, 0, 0};
 			size_t positioned = 0;
@@ -358,7 +360,7 @@ void Presenter::init_gui() {
 				auto position = entity->try_get_component_as<gamestate::component::Position>(
 					gamestate::component::component_t::POSITION);
 				auto ownership = entity->try_get_component_as<gamestate::component::Ownership>(gamestate::component::component_t::OWNERSHIP);
-                if (position and (not runtime->original_scenario()
+                if (position and (not focus_local
                                   or (ownership and ownership->get_owners().get(time::time_t{0}) == 0
                                       and (entity->has_component(gamestate::component::component_t::MOVE)
                                            or entity->has_component(gamestate::component::component_t::BUILD))))) {
@@ -442,7 +444,13 @@ void Presenter::init_input() {
 				return;
 			}
 			if (ev.type() == QEvent::KeyPress and ev.key() == Qt::Key_Escape) {
-				if (this->pending_repair) {
+				if (this->mission_hud->close_diplomacy()) {
+					return;
+				}
+				if (this->pending_disembark) {
+					this->pending_disembark.reset();
+				}
+				else if (this->pending_repair) {
 					this->pending_repair.reset();
 				}
 				else if (this->pending_build) {
@@ -455,6 +463,7 @@ void Presenter::init_input() {
 					if (this->camera_manager) {
 						this->camera_manager->set_move_motion_dirs(0);
 					}
+					this->input_manager->cancel_selection();
 					this->mission_hud->toggleMenu();
 				}
 				return;
@@ -478,13 +487,37 @@ void Presenter::init_input() {
 		const auto size = this->window->get_size();
 		const bool over_hud = this->mission_hud
 		                   and this->mission_hud->is_interactive(point.x(), point.y(), size[0], size[1]);
-		if (ev.button() == Qt::LeftButton and ev.type() == QEvent::MouseButtonRelease
-		    and std::exchange(this->placement_pressed, false)) {
+		if (ev.type() == QEvent::MouseButtonRelease and this->placement_buttons.testFlag(ev.button())) {
+			this->placement_buttons.setFlag(ev.button(), false);
 			return;
+		}
+		if (this->pending_disembark and not over_hud and ev.type() == QEvent::MouseButtonPress) {
+			if (ev.button() == Qt::RightButton) {
+				this->pending_disembark.reset();
+				this->placement_buttons.setFlag(Qt::RightButton);
+				return;
+			}
+			if (ev.button() == Qt::LeftButton) {
+				const coord::input mouse{static_cast<int>(point.x()), static_cast<int>(point.y())};
+				const auto state = this->simulation->get_game()->get_state();
+				const auto now = this->time_loop->get_clock()->get_time();
+				const auto viewer = this->game_controller->get_controlled();
+				this->simulation->get_event_loop()->create_event(
+					"game.send_command", this->simulation->get_commander(), state, now, {
+						{"type", gamestate::component::command::command_t::DISEMBARK},
+						{"entity_ids", *this->pending_disembark},
+						{"target", mouse.to_phys3(this->camera)},
+						{"issuer", gamestate::player_id_t{viewer}},
+					});
+				this->pending_disembark.reset();
+				this->placement_buttons.setFlag(Qt::LeftButton);
+				return;
+			}
 		}
 		if (this->pending_repair and not over_hud and ev.type() == QEvent::MouseButtonPress) {
 			if (ev.button() == Qt::RightButton) {
 				this->pending_repair.reset();
+				this->placement_buttons.setFlag(Qt::RightButton);
 				return;
 			}
 			if (ev.button() == Qt::LeftButton) {
@@ -503,45 +536,54 @@ void Presenter::init_input() {
 					}
 					this->pending_repair.reset();
 				}
-				this->placement_pressed = true;
+				this->placement_buttons.setFlag(Qt::LeftButton);
 				return;
 			}
 		}
 		if (this->pending_build and not over_hud and ev.type() == QEvent::MouseButtonPress) {
 			if (ev.button() == Qt::RightButton) {
 				this->pending_build.reset();
+				this->placement_buttons.setFlag(Qt::RightButton);
 				return;
 			}
 			if (ev.button() == Qt::LeftButton) {
-				const auto [actor, option] = *this->pending_build;
+				const auto &build = *this->pending_build;
 				const auto selected = this->game_controller->get_selected();
-				if (std::ranges::find(selected, actor) != selected.end()) {
-					const coord::input mouse{static_cast<int>(point.x()), static_cast<int>(point.y())};
-					this->send_economy_action(actor, option, mouse.to_phys3(this->camera));
+				if (std::ranges::find(selected, build.builder) == selected.end()
+				    or build.owner != this->game_controller->get_controlled()) {
+					this->pending_build.reset();
 				}
-				this->pending_build.reset();
-				this->placement_pressed = true;
+				else if (const auto position = this->building_placement_at(point)) {
+					this->send_economy_action(build.builder, build.action, *position,
+					                          coord::phys_angle_t::from_int(build.rotation));
+					this->pending_build.reset();
+				}
+				this->placement_buttons.setFlag(Qt::LeftButton);
 				return;
 			}
 		}
-		const bool active_drag = ev.button() == Qt::LeftButton
-		                       and ev.type() == QEvent::MouseButtonRelease
-		                       and this->game_controller
-		                       and this->game_controller->has_drag_select_start();
-		if (over_hud and not active_drag) {
+		const bool finishing_map_selection = ev.button() == Qt::LeftButton
+		                                 and ev.type() == QEvent::MouseButtonRelease
+		                                 and this->game_controller
+		                                 and this->game_controller->has_drag_select_start();
+		if (over_hud and not finishing_map_selection) {
 			return;
 		}
 		this->input_manager->set_mouse(point.x(), point.y());
 		this->input_manager->process(ev);
 	});
 	this->window->add_mouse_move_callback([this](const QMouseEvent &ev) {
+		this->placement_buttons &= ev.buttons();
+		if (not ev.buttons().testFlag(Qt::LeftButton)) {
+			this->input_manager->cancel_selection();
+		}
 		const auto point = ev.position();
 		const auto size = this->window->get_size();
 		const bool over_hud = this->mission_hud
 		                   and this->mission_hud->is_interactive(point.x(), point.y(), size[0], size[1]);
 		const coord::input mouse{static_cast<int>(point.x()), static_cast<int>(point.y())};
 		bool attacking = false;
-		if (not over_hud and ev.buttons() == Qt::NoButton and this->game_controller
+		if (not over_hud and not this->pending_build and ev.buttons() == Qt::NoButton and this->game_controller
 		    and this->simulation and this->simulation->get_game()
 		    and this->world_renderer and this->time_loop and this->camera) {
 			const auto state = this->simulation->get_game()->get_state();
@@ -577,13 +619,8 @@ void Presenter::init_input() {
 			this->camera_manager->set_move_motion_dirs(0);
 		}
 		if (deactivated) {
-			this->placement_pressed = false;
-			if (this->hud_renderer) {
-				this->hud_renderer->remove_drag_entity();
-			}
-			if (this->game_controller) {
-				this->game_controller->reset_drag_select();
-			}
+			this->placement_buttons = {};
+			this->input_manager->cancel_selection();
 		}
 	});
 
@@ -629,6 +666,7 @@ void Presenter::init_input() {
 		if (this->mission_hud) {
 			this->mission_hud->set_saves_dir(gamestate::GameSaveManager::directory(this->root_dir));
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::game_loaded, [this] {
+				this->pending_disembark.reset();
 				this->pending_build.reset();
 				this->pending_repair.reset();
 				this->game_controller->set_selected({});
@@ -641,11 +679,43 @@ void Presenter::init_input() {
 					this->window->close();
 				}
 			});
+			auto start_disembark = [this] {
+				if (not this->simulation or not this->simulation->get_game()) {
+					return;
+				}
+				const auto state = this->simulation->get_game()->get_state();
+				const auto now = this->time_loop->get_clock()->get_time();
+				const auto viewer = this->game_controller->get_controlled();
+				std::vector<gamestate::entity_id_t> transports;
+				for (auto id : this->game_controller->get_selected()) {
+					if (not state or not state->has_game_entity(id)) {
+						continue;
+					}
+					const auto entity = state->get_game_entity(id);
+					const auto owner = entity->try_get_component_as<gamestate::component::Ownership>(
+						gamestate::component::component_t::OWNERSHIP);
+					if (not entity->is_dead() and owner and owner->get_owners().get(now) == viewer
+					    and entity->is_transport_ship() and not entity->embarked_units.empty()) {
+						transports.push_back(id);
+					}
+				}
+				if (not transports.empty()) {
+					this->pending_repair.reset();
+					this->pending_build.reset();
+					this->pending_disembark = std::move(transports);
+				}
+			};
+			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::unload_transport_requested, start_disembark);
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::action_requested,
-			                 [this](const QString &option, bool build) {
+			                 [this, start_disembark](const QString &option, bool build) {
 				const auto selected = this->game_controller->get_selected();
 				if (not selected.empty()) {
 					this->pending_repair.reset();
+					if (option == QStringLiteral("command.unload")) {
+						start_disembark();
+						return;
+					}
+					this->pending_disembark.reset();
 					if (option == QStringLiteral("command.repair")) {
 						this->pending_build.reset();
 						this->pending_repair = selected.front();
@@ -670,7 +740,18 @@ void Presenter::init_input() {
 							this->mission_hud->show_toast(QObject::tr("Not enough resources."));
 							return;
 						}
-						this->pending_build = {selected.front(), option.toStdString()};
+						const auto state = this->simulation->get_game()->get_state();
+						const auto owner = this->game_controller->get_controlled();
+						const auto action = option.toStdString();
+						const auto now = this->time_loop->get_clock()->get_time();
+						auto graphic = gamestate::event::building_placement_graphic(
+							*state, selected.front(), owner, action, now);
+						if (graphic) {
+							this->input_manager->cancel_selection();
+							this->pending_build = PendingBuild{
+								selected.front(), owner, action, std::move(graphic->subject),
+								std::move(graphic->animation)};
+						}
 					}
 					else if (selected.size() == 1) {
 						this->pending_build.reset();
@@ -716,6 +797,7 @@ void Presenter::init_input() {
 				}
 			});
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::clear_requested, [this] {
+				this->pending_disembark.reset();
 				this->pending_repair.reset();
 				this->pending_build.reset();
 				this->game_controller->set_selected({});
@@ -734,6 +816,7 @@ void Presenter::init_input() {
 				});
 			});
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::stop_requested, [this] {
+				this->pending_disembark.reset();
 				this->pending_repair.reset();
 				this->pending_build.reset();
 				event::EventHandler::param_map::map_t params{
@@ -764,6 +847,42 @@ void Presenter::init_input() {
 					"game.diplomacy", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
 					this->time_loop->get_clock()->get_time(), params);
 			});
+			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::market_exchange_requested,
+			                 [this](const QString &commodity, bool buy, int lots) {
+				this->simulation->get_event_loop()->create_event(
+					"game.market_exchange", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
+					this->time_loop->get_clock()->get_time(), {
+						{"player", static_cast<gamestate::player_id_t>(this->game_controller->get_controlled())},
+						{"commodity", commodity.toStdString()},
+						{"buy", buy},
+						{"lots", static_cast<int64_t>(lots)},
+					});
+			});
+			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::tribute_requested,
+			                 [this](int target_player, const QString &resource, qint64 amount) {
+				if (target_player < 0 or amount <= 0) {
+					return;
+				}
+				this->simulation->get_event_loop()->create_event(
+					"game.tribute", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
+					this->time_loop->get_clock()->get_time(), {
+						{"sender", static_cast<gamestate::player_id_t>(this->game_controller->get_controlled())},
+						{"receiver", static_cast<gamestate::player_id_t>(target_player)},
+						{"resource", resource.toStdString()},
+						{"amount", static_cast<int64_t>(amount)},
+					});
+			});
+			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::resign_requested, [this] {
+				this->pending_disembark.reset();
+				this->pending_repair.reset();
+				this->pending_build.reset();
+				this->simulation->get_event_loop()->create_event(
+					"game.resign", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
+					this->time_loop->get_clock()->get_time(), {
+						{"player", static_cast<gamestate::player_id_t>(this->game_controller->get_controlled())},
+						{"reason", std::string{"player_resigned"}},
+					});
+			});
 		}
 	}
 
@@ -780,9 +899,9 @@ void Presenter::init_input() {
 	// setup HUD controls
 	if (this->hud_renderer) {
 		log::log(INFO << "Loading HUD controls");
-		auto hud_controller = std::make_shared<input::hud::Controller>();
+		auto hud_controller = std::make_shared<input::hud::Controller>(this->hud_renderer);
 		auto hud_context = std::make_shared<input::hud::BindingContext>();
-		input::hud::setup_defaults(hud_context, this->hud_renderer);
+		input::hud::setup_defaults(hud_context);
 		this->input_manager->set_hud_controller(hud_controller);
 		input_ctx->set_hud_bindings(hud_context);
 	}
@@ -924,18 +1043,63 @@ void Presenter::init_final_render_pass() {
 }
 
 void Presenter::send_economy_action(gamestate::entity_id_t actor, const nyan::fqon_t &option,
-                                    std::optional<coord::phys3> position) {
+                                    std::optional<coord::phys3> position, coord::phys_angle_t building_angle) {
 	event::EventHandler::param_map::map_t params{
 		{"actor", actor}, {"option", option},
 		{"issuer", gamestate::player_id_t{this->game_controller->get_controlled()}},
 	};
 	if (position) {
 		params.emplace("position", *position);
+		params.emplace("building_angle", building_angle);
 		params.emplace("builders", this->game_controller->get_selected());
 	}
 	this->simulation->get_event_loop()->create_event(
 		"game.economy_action", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
 		this->time_loop->get_clock()->get_time(), params);
+}
+
+std::optional<coord::phys3> Presenter::building_placement_at(const QPointF &point) const {
+	const auto &size = this->window->get_size();
+	if (not this->pending_build
+	    or point.x() < 0 or point.y() < 0 or point.x() >= size[0] or point.y() >= size[1]
+	    or (this->mission_hud and this->mission_hud->is_interactive(point.x(), point.y(), size[0], size[1]))) {
+		return std::nullopt;
+	}
+	const coord::input mouse{static_cast<int>(point.x()), static_cast<int>(point.y())};
+	const auto position = gamestate::event::building_placement_center(
+		this->pending_build->subject, mouse.to_phys3(this->camera));
+	const auto state = this->simulation->get_game()->get_state();
+	const auto map = state->get_map();
+	const auto tile = position.to_tile();
+	if (not map or tile.ne < 0 or tile.se < 0
+	    or static_cast<size_t>(tile.ne) >= map->get_size()[0]
+	    or static_cast<size_t>(tile.se) >= map->get_size()[1]) {
+		return std::nullopt;
+	}
+	return position;
+}
+
+void Presenter::update_building_preview() {
+	using Preview = renderer::world::WorldRenderStage::PlacementPreview;
+	std::optional<Preview> preview;
+	if (this->pending_build) {
+		const auto &build = *this->pending_build;
+		const auto selected = this->game_controller->get_selected();
+		const auto state = this->simulation->get_game()->get_state();
+		if (build.owner != this->game_controller->get_controlled()
+		    or std::ranges::find(selected, build.builder) == selected.end()
+		    or not state->has_game_entity(build.builder)
+		    or state->get_game_entity(build.builder)->is_dead()) {
+			this->pending_build.reset();
+		}
+		else if (const auto point = this->window->get_pointer_position()) {
+			if (const auto position = this->building_placement_at(*point)) {
+				preview = Preview{build.animation, *position, coord::phys_angle_t::from_int(build.rotation),
+				                  static_cast<uint32_t>(build.owner)};
+			}
+		}
+	}
+	this->world_renderer->set_placement_preview(std::move(preview));
 }
 
 void Presenter::update_campaign_map() {
@@ -992,10 +1156,13 @@ void Presenter::update_campaign_map() {
 		this->mission_hud->set_idle_villagers(idle_villager_count);
 	}
 	const auto feedback_event = state->action_feedback_event(viewer);
-	const QString action_status = this->pending_repair
+	const QString action_status = this->pending_disembark
+	                                ? QObject::tr("Left-click shore or shallow water to unload passengers. Right-click to cancel.")
+	                                : this->pending_repair
 	                                ? QObject::tr("Left-click a damaged building to repair. Right-click to cancel.")
 	                                : this->pending_build
-	                                ? QObject::tr("Left-click to place the building. Right-click to cancel.")
+	                                ? QObject::tr("Left-click to build · R to rotate (%1°) · Right-click to cancel")
+	                                      .arg(this->pending_build->rotation)
 	                                : QString::fromStdString(feedback_event.message);
 	if (action_status != this->hud_cache->last_action_status) {
 		this->hud_cache->last_action_status = action_status;
@@ -1017,10 +1184,21 @@ void Presenter::update_campaign_map() {
 	}
 	std::ranges::sort(players);
 	for (auto id : players) {
+		const auto p = state->get_player(id);
+		QString status_text;
+		if (p and p->is_resigned()) {
+			status_text = QObject::tr("Resigned");
+		}
+		else if (p and p->is_defeated()) {
+			status_text = QObject::tr("Defeated");
+		}
 		relations.append(QVariantMap{
 			{"id", static_cast<int>(id)},
 			{"name", QString::fromStdString(state->get_player_name(id))},
 			{"stance", static_cast<int>(state->get_stance(viewer, id))},
+			{"isGaia", p ? p->is_gaia : false},
+			{"eliminated", p ? p->is_eliminated() : false},
+			{"status", status_text},
 		});
 	}
 	if (not this->hud_cache->has_diplomacy_snapshot or relations != this->hud_cache->last_diplomacy) {
@@ -1150,6 +1328,7 @@ void Presenter::render() {
 	this->camera_manager->update();
 	this->update_campaign_map();
 	this->terrain_renderer->update();
+	this->update_building_preview();
 	this->world_renderer->update();
 
 	std::vector<renderer::hud::SelectionOverlayQuad> quads;
@@ -1177,6 +1356,9 @@ void Presenter::render() {
 		QVariantList production_queue;
 		bool can_stop = false;
 		int construction = -1;
+		bool market_visible = false;
+		int transport_count = 0;
+		int transport_capacity = 0;
 		const auto economy_handler = this->simulation->get_economy_handler();
 		const bool builders_selected = not selected.empty() and std::ranges::all_of(selected, [&](gamestate::entity_id_t id) {
 			if (not state->has_game_entity(id)) {
@@ -1260,6 +1442,18 @@ void Presenter::render() {
 							}
 						}
 						const auto owner_player = state->get_player(owner);
+						if (entity->definition.ends_with(".Market") and selected.size() == 1) {
+							market_visible = true;
+						}
+						if (entity->is_transport_ship()) {
+							transport_count += static_cast<int>(entity->embarked_units.size());
+							transport_capacity += static_cast<int>(
+								entity->effective_transport_capacity(owner_player.get()));
+							if (selected.size() == 1 and not entity->embarked_units.empty()) {
+								actions.append(QVariantMap{{"id", "command.unload"}, {"name", QObject::tr("Unload All")},
+								                           {"command", true}, {"enabled", true}});
+							}
+						}
 						if (entity->repair_ability) {
 							actions.append(QVariantMap{{"id", "command.repair"}, {"name", QObject::tr("Repair")},
 							                           {"command", true}, {"enabled", true}});
@@ -1337,6 +1531,7 @@ void Presenter::render() {
 				this->mission_hud->set_selection_details(std::move(cards), std::move(actions), construction, can_stop,
 					{{"stop", icon_url("command.stop")}, {"cancel", icon_url("command.cancel")}});
 			}
+			this->mission_hud->set_commerce_selection(market_visible, transport_count, transport_capacity);
 			if (production_queue != this->hud_cache->last_production_queue) {
 				this->hud_cache->last_production_queue = production_queue;
 				this->mission_hud->set_production_queue(std::move(production_queue));
@@ -1420,6 +1615,13 @@ bool Presenter::handle_gameplay_hotkey(const QKeyEvent &ev) {
 		return false;
 	}
 	const int key = ev.key();
+	if (this->pending_build and key == Qt::Key_R and not ctrl) {
+		if (not ev.isAutoRepeat()) {
+			this->pending_build->rotation = (this->pending_build->rotation + 90) % 360;
+		}
+		return true;
+	}
+
 	const auto state = this->simulation->get_game()->get_state();
 	const time::time_t now = this->time_loop ? this->time_loop->get_clock()->get_time() : time::time_t{0};
 

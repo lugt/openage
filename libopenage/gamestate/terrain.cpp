@@ -105,6 +105,34 @@ const std::shared_ptr<TerrainChunk> &Terrain::get_chunk(const coord::chunk &pos)
 	return this->get_chunk(pos.ne + pos.se * grid[0]);
 }
 
+const TerrainTile *Terrain::tile_at(int x, int y) const {
+	if (x < 0 or y < 0
+	    or static_cast<size_t>(x) >= this->size[0]
+	    or static_cast<size_t>(y) >= this->size[1]
+	    or this->chunks.empty()) {
+		return nullptr;
+	}
+	const auto step = this->chunks.front()->get_size();
+	if (step[0] == 0 or step[1] == 0) {
+		return nullptr;
+	}
+	const auto cx = static_cast<size_t>(x) / step[0];
+	const auto cy = static_cast<size_t>(y) / step[1];
+	const auto grid = this->get_chunks_size();
+	if (cx >= grid[0] or cy >= grid[1]) {
+		return nullptr;
+	}
+	const auto &chunk = this->get_chunk(cx + cy * grid[0]);
+	const auto &offset = chunk->get_offset();
+	const auto lx = static_cast<size_t>(x - offset.ne);
+	const auto ly = static_cast<size_t>(y - offset.se);
+	const auto &extent = chunk->get_size();
+	if (lx >= extent[0] or ly >= extent[1]) {
+		return nullptr;
+	}
+	return &chunk->get_tile(ly * extent[0] + lx);
+}
+
 void Terrain::attach_renderer(const std::shared_ptr<renderer::RenderFactory> &render_factory) {
 	// Shared corners use the highest adjacent tile across the whole map.
 	// Adjacent chunk meshes therefore agree on the position of their edge.

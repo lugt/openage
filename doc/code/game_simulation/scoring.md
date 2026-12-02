@@ -32,7 +32,7 @@ With converted campaign assets, `bin/run test testing::campaign_scoring` verifie
 
 ## Live game saves
 
-The existing `OPENAGE_SAVE_V1` header accepts additive `SCORE|player|destroyed_resource_value|paid_research_value` records.
+Live saves store `SCORE|player|destroyed_resource_value|paid_research_value` records.
 `EXPLORED|player|width|height|bits` preserves explored history with one `0` or `1` per tile in row-major order.
 Current visibility is recomputed after loading.
 The loader rejects duplicate, negative or unknown-player score records and invalid exploration dimensions or bits before changing the world.

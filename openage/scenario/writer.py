@@ -119,7 +119,22 @@ def _trigger_histograms(
 # ---------------------------------------------------------------------------
 
 
-def _scenario_dict(scenario: ScenarioDefinition) -> dict[str, T.Any]:
+def _scenario_metadata(scenario: ScenarioDefinition) -> dict[str, T.Any]:
+    return {
+        "scenario_kind": (
+            "Original William Wallace scenario"
+            if scenario.original_scenario
+            else "William Wallace Mission 1 MVP reconstruction"
+        ),
+        "scenario_fqon": "ww_mvp.campaign.william_wallace.mission_01.Mission",
+        "player_setup_fqon": "ww_mvp.campaign.william_wallace.mission_01.PlayerSetup",
+        "source_status": "IMPORTED" if scenario.original_scenario else "BLOCKED",
+        "source_blocker": "see docs/mvp/reports/mission1-scenario-feasibility.md",
+        "is_imported_original": bool(scenario.original_scenario),
+    }
+
+
+def _scenario_dict(scenario: ScenarioDefinition, metadata: dict[str, T.Any]) -> dict[str, T.Any]:
     # Expand the dense terrain / elevation arrays into the per-chunk
     # tile FQON lists. Chunks are 8x8 by default (matches Mission 1
     # and the libopenage terrain_chunk API). Edge chunks at the right /
@@ -150,18 +165,7 @@ def _scenario_dict(scenario: ScenarioDefinition) -> dict[str, T.Any]:
     return {
         "schema_version": scenario.schema_version,
         "produced_at_commit": scenario.produced_at_commit,
-        "scenario_kind": "Original William Wallace scenario" if scenario.original_scenario else "William Wallace Mission 1 MVP reconstruction",
-        "scenario_fqon": (
-            "ww_mvp.campaign.william_wallace.mission_01.Mission"
-        ),
-        "player_setup_fqon": (
-            "ww_mvp.campaign.william_wallace.mission_01.PlayerSetup"
-        ),
-        "source_status": "IMPORTED" if scenario.original_scenario else "BLOCKED",
-        "source_blocker": (
-            "see docs/mvp/reports/mission1-scenario-feasibility.md"
-        ),
-        "is_imported_original": bool(scenario.original_scenario),
+        **metadata,
         "chunk_size": chunk_size,
         "ScenarioDefinition": {
             "id": scenario.id,
@@ -265,22 +269,11 @@ def _trigger_graph_dict(scenario: ScenarioDefinition) -> dict[str, T.Any]:
     }
 
 
-def _coverage_dict(scenario: ScenarioDefinition) -> dict[str, T.Any]:
+def _coverage_dict(scenario: ScenarioDefinition, metadata: dict[str, T.Any]) -> dict[str, T.Any]:
     used_condition_kinds = {c.kind for t in scenario.triggers for c in t.conditions}
     used_effect_kinds = {e.kind for t in scenario.triggers for e in t.effects}
     return {
-        "scenario_kind": "Original William Wallace scenario" if scenario.original_scenario else "William Wallace Mission 1 MVP reconstruction",
-        "scenario_fqon": (
-            "ww_mvp.campaign.william_wallace.mission_01.Mission"
-        ),
-        "player_setup_fqon": (
-            "ww_mvp.campaign.william_wallace.mission_01.PlayerSetup"
-        ),
-        "source_status": "IMPORTED" if scenario.original_scenario else "BLOCKED",
-        "source_blocker": (
-            "see docs/mvp/reports/mission1-scenario-feasibility.md"
-        ),
-        "is_imported_original": bool(scenario.original_scenario),
+        **metadata,
         "produced_at_commit": scenario.produced_at_commit,
         "schema_version": scenario.schema_version,
         "trigger_count": len(scenario.triggers),
@@ -329,7 +322,10 @@ def _write_object_table_csv(
 
 
 def write_mission_pack(
-    scenario: ScenarioDefinition, dest_dir: pathlib.Path,
+    scenario: ScenarioDefinition,
+    dest_dir: pathlib.Path,
+    *,
+    metadata: dict[str, T.Any] | None = None,
 ) -> None:
     """Write the four-file mission pack under ``dest_dir``.
 
@@ -337,18 +333,20 @@ def write_mission_pack(
     ERROR-severity issue from :func:`validate`). In that case an
     :class:`InvalidIR` is raised with the issue list appended to the
     message.
+    Pass metadata to identify packs that do not use the default Wallace location.
     """
     result = validate(scenario)
     if not result.ok:
         msgs = "; ".join(str(e) for e in result.errors)
         raise InvalidIR(f"scenario fails validation: {msgs}")
 
+    metadata = _scenario_metadata(scenario) if metadata is None else metadata
     dest_dir.mkdir(parents=True, exist_ok=True)
     # Stable key order in the JSON output (sort_keys=True) keeps the
     # hash invariant even if the dict is later populated in a
     # different order.
     (dest_dir / "scenario.json").write_text(
-        json.dumps(_scenario_dict(scenario), indent=2, sort_keys=True)
+        json.dumps(_scenario_dict(scenario, metadata), indent=2, sort_keys=True)
         + "\n",
         encoding="utf-8",
     )
@@ -358,7 +356,7 @@ def write_mission_pack(
         encoding="utf-8",
     )
     (dest_dir / "coverage.json").write_text(
-        json.dumps(_coverage_dict(scenario), indent=2, sort_keys=True)
+        json.dumps(_coverage_dict(scenario, metadata), indent=2, sort_keys=True)
         + "\n",
         encoding="utf-8",
     )

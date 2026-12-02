@@ -48,7 +48,17 @@ void GameState::add_game_entity(const std::shared_ptr<GameEntity> &entity) {
 	if (this->game_entities.contains(entity->get_id())) [[unlikely]] {
 		throw Error(MSG(err) << "Game entity with ID " << entity->get_id() << " already exists");
 	}
-	this->game_entities[entity->get_id()] = entity;
+	const auto id = entity->get_id();
+	this->game_entities[id] = entity;
+	this->entity_cache[id] = EntityComponentCache{entity, nullptr, nullptr};
+	if (entity->line_of_sight > 0) {
+		this->sight_entities[id] = entity;
+	}
+	if (entity->population_used != 0 or entity->population_provided != 0) {
+		this->pop_entities[id] = entity;
+	}
+	this->invalidate_visibility();
+	this->invalidate_economies();
 }
 
 void GameState::add_player(const std::shared_ptr<Player> &player) {
@@ -56,10 +66,24 @@ void GameState::add_player(const std::shared_ptr<Player> &player) {
 		throw Error(MSG(err) << "Player with ID " << player->get_id() << " already exists");
 	}
 	this->players[player->get_id()] = player;
+	this->invalidate_visibility();
+	this->invalidate_economies();
 }
 
 void GameState::set_map(const std::shared_ptr<Map> &map) {
 	this->map = map;
+	this->invalidate_visibility();
+}
+
+void GameState::invalidate_visibility() {
+	this->visibility_updated_at.reset();
+	this->player_visibility_updated_at.clear();
+}
+
+void GameState::invalidate_economies() {
+	this->economies_updated_at.reset();
+	this->population_dirty = true;
+	++this->structure_epoch;
 }
 
 const std::shared_ptr<GameEntity> &GameState::get_game_entity(entity_id_t id) const {
@@ -82,6 +106,11 @@ void GameState::remove_game_entity(entity_id_t id) {
 	}
 	it->second->remove_from_renderer();
 	this->game_entities.erase(it);
+	this->entity_cache.erase(id);
+	this->sight_entities.erase(id);
+	this->pop_entities.erase(id);
+	this->invalidate_visibility();
+	this->invalidate_economies();
 	log::log(MSG(info) << "GameState: removed game entity " << id
 	                   << " from index (" << this->game_entities.size()
 	                   << " remaining)");
@@ -96,16 +125,28 @@ DiplomaticStance GameState::get_stance(player_id_t source, player_id_t target) c
 	return found == this->diplomacy.end() ? DiplomaticStance::Enemy : found->second;
 }
 
+bool GameState::are_allied(player_id_t a, player_id_t b) const {
+	std::shared_lock lock{this->diplomacy_mutex};
+	const auto outgoing = this->diplomacy.find({a, b});
+	const auto incoming = this->diplomacy.find({b, a});
+	return outgoing != this->diplomacy.end() and outgoing->second == DiplomaticStance::Ally
+	   and incoming != this->diplomacy.end() and incoming->second == DiplomaticStance::Ally;
+}
+
 bool GameState::set_stance(player_id_t source, player_id_t target, DiplomaticStance stance, bool reciprocal) {
 	if (source == target or stance == DiplomaticStance::Self
 	    or not this->players.contains(source) or not this->players.contains(target)) {
 		return false;
 	}
-	std::unique_lock lock{this->diplomacy_mutex};
-	this->diplomacy[{source, target}] = stance;
-	if (reciprocal) {
-		this->diplomacy[{target, source}] = stance;
+	{
+		std::unique_lock lock{this->diplomacy_mutex};
+		this->diplomacy[{source, target}] = stance;
+		if (reciprocal) {
+			this->diplomacy[{target, source}] = stance;
+		}
 	}
+	this->invalidate_visibility();
+	++this->structure_epoch;
 	return true;
 }
 
@@ -160,21 +201,26 @@ std::vector<PlayerScore> GameState::player_scores() const {
 	return this->scores;
 }
 
+void GameState::ensure_score_costs() {
+	if (this->score_costs_initialized) {
+		return;
+	}
+	const auto children = this->db_view->get_obj_children_all("engine.util.create.CreatableGameEntity");
+	std::vector<nyan::fqon_t> names{children.begin(), children.end()};
+	std::ranges::sort(names);
+	for (const auto &name : names) {
+		const auto option = this->db_view->get_object(name);
+		this->score_costs.try_emplace(option.get_object("CreatableGameEntity.game_entity").get_name(),
+		                              option.get_object("CreatableGameEntity.cost").get_name());
+	}
+	this->score_costs_initialized = true;
+}
+
 int64_t GameState::entity_score_value(const GameEntity &entity, player_id_t owner) {
 	if (entity.definition.empty()) {
 		return 0;
 	}
-	if (not this->score_costs_initialized) {
-		const auto children = this->db_view->get_obj_children_all("engine.util.create.CreatableGameEntity");
-		std::vector<nyan::fqon_t> names{children.begin(), children.end()};
-		std::ranges::sort(names);
-		for (const auto &name : names) {
-			const auto option = this->db_view->get_object(name);
-			this->score_costs.try_emplace(option.get_object("CreatableGameEntity.game_entity").get_name(),
-			                              option.get_object("CreatableGameEntity.cost").get_name());
-		}
-		this->score_costs_initialized = true;
-	}
+	this->ensure_score_costs();
 	const auto found = this->score_costs.find(entity.definition);
 	if (found == this->score_costs.end()) {
 		return 0; // Decorations and scenario-only objects have no production cost.
@@ -205,6 +251,7 @@ void GameState::record_enemy_loss(entity_id_t target, player_id_t killer, time::
 	if (this->get_stance(killer, victim) == DiplomaticStance::Enemy
 	    and not this->get_player(victim)->is_gaia and not this->get_player(killer)->is_gaia) {
 		this->get_player(killer)->score_ledger.destroyed_value += this->entity_score_value(*entity, victim);
+		this->invalidate_economies();
 	}
 }
 
@@ -213,6 +260,7 @@ void GameState::set_population_limit(int64_t limit) {
 		throw Error{MSG(err) << "Population limit must be positive"};
 	}
 	this->population_limit = limit;
+	this->invalidate_economies();
 }
 
 void GameState::update_player_economies(time::time_t at) {
@@ -225,43 +273,47 @@ void GameState::update_player_economies(time::time_t at) {
 			.stone = player->get_resource("de2_base.data.util.resource.types.Stone"),
 		});
 	}
+	this->ensure_score_costs();
+	std::unordered_map<player_id_t, int64_t> investments;
+	std::map<std::pair<player_id_t, nyan::fqon_t>, int64_t> values;
 	for (const auto &[id, entity] : this->game_entities) {
-		if (entity->is_dead() or (entity->population_used == 0 and entity->population_provided == 0)) {
+		if (entity->is_dead()) {
+			continue;
+		}
+		const bool counts_pop = entity->population_used != 0 or entity->population_provided != 0;
+		const bool counts_score = not entity->definition.empty() and this->score_costs.contains(entity->definition);
+		if (not counts_pop and not counts_score) {
 			continue;
 		}
 		const auto ownership = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
 		if (not ownership) {
 			continue;
 		}
-		const auto found = next.find(ownership->get_owners().get(at));
-		if (found == next.end()) {
+		const auto owner = ownership->get_owners().get(at);
+		const auto pit = this->players.find(owner);
+		if (pit == this->players.end()) {
 			continue;
 		}
-		auto &economy = found->second;
-		economy.population += entity->population_used;
-		const auto construction = entity->try_get_component_as<component::Build>(component::component_t::BUILD);
-		if (not construction or not construction->is_under_construction()) {
-			economy.population_capacity += entity->population_provided;
+		const auto build = entity->try_get_component_as<component::Build>(component::component_t::BUILD);
+		const bool finished = not build or not build->is_under_construction();
+		if (counts_pop) {
+			auto &economy = next.at(owner);
+			economy.population += entity->population_used;
+			if (finished) {
+				economy.population_capacity += entity->population_provided;
+			}
+		}
+		if (counts_score and finished and not pit->second->is_gaia) {
+			const auto key = std::pair{owner, entity->definition};
+			auto found = values.find(key);
+			if (found == values.end()) {
+				found = values.emplace(key, this->entity_score_value(*entity, owner)).first;
+			}
+			investments[owner] += found->second;
 		}
 	}
 	for (auto &[id, economy] : next) {
 		economy.population_capacity = std::min(economy.population_capacity, this->population_limit);
-	}
-	std::unordered_map<player_id_t, int64_t> investments;
-	std::map<std::pair<player_id_t, nyan::fqon_t>, int64_t> values;
-	for (const auto &[id, entity] : this->game_entities) {
-		const auto ownership = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
-		const auto build = entity->try_get_component_as<component::Build>(component::component_t::BUILD);
-		if (entity->is_dead() or not ownership or (build and build->is_under_construction())) {
-			continue;
-		}
-		const auto owner = ownership->get_owners().get(at);
-		const auto key = std::pair{owner, entity->definition};
-		auto found = values.find(key);
-		if (found == values.end()) {
-			found = values.emplace(key, this->entity_score_value(*entity, owner)).first;
-		}
-		investments[owner] += found->second;
 	}
 	std::vector<PlayerScore> ranking;
 	for (const auto &[id, player] : this->players) {
@@ -270,22 +322,101 @@ void GameState::update_player_economies(time::time_t at) {
 		}
 		const auto &economy = next.at(id);
 		const auto view = this->visibility(id);
-		const int64_t explored = view ? std::ranges::count_if(view->tiles, [](auto tile) {
-			return tile != TileVisibility::Unexplored;
-		}) : 0;
+		const int64_t explored = view ? static_cast<int64_t>(view->explored_tiles) : 0;
 		auto row = score::calculate(player->score_ledger,
 		                            economy.wood + economy.food + economy.gold + economy.stone,
 		                            investments[id], explored, view ? view->tiles.size() : 0);
 		row.player = id;
 		row.name = this->get_player_name(id);
+		row.eliminated = player->is_eliminated();
 		ranking.push_back(std::move(row));
 	}
 	std::ranges::sort(ranking, [](const auto &a, const auto &b) {
 		return a.total != b.total ? a.total > b.total : a.player < b.player;
 	});
-	std::unique_lock lock{this->economy_mutex};
-	this->scores = std::move(ranking);
-	this->player_economies = std::move(next);
+	{
+		std::unique_lock lock{this->economy_mutex};
+		this->scores = std::move(ranking);
+		this->player_economies = std::move(next);
+	}
+	this->economies_updated_at = at;
+	this->population_dirty = false;
+}
+
+bool GameState::ensure_player_economies_updated(time::time_t at) {
+	if (this->economies_updated_at and *this->economies_updated_at == at) {
+		std::unique_lock lock{this->economy_mutex};
+		for (const auto &[id, player] : this->players) {
+			const auto found = this->player_economies.find(id);
+			if (found != this->player_economies.end()) {
+				found->second.wood = player->get_resource("de2_base.data.util.resource.types.Wood");
+				found->second.food = player->get_resource("de2_base.data.util.resource.types.Food");
+				found->second.gold = player->get_resource("de2_base.data.util.resource.types.Gold");
+				found->second.stone = player->get_resource("de2_base.data.util.resource.types.Stone");
+			}
+		}
+		return false;
+	}
+	this->update_player_economies(at);
+	return true;
+}
+
+bool GameState::ensure_player_population_updated(time::time_t at) {
+	if (not this->population_dirty) {
+		std::unique_lock lock{this->economy_mutex};
+		for (const auto &[id, player] : this->players) {
+			const auto found = this->player_economies.find(id);
+			if (found != this->player_economies.end()) {
+				found->second.wood = player->get_resource("de2_base.data.util.resource.types.Wood");
+				found->second.food = player->get_resource("de2_base.data.util.resource.types.Food");
+				found->second.gold = player->get_resource("de2_base.data.util.resource.types.Gold");
+				found->second.stone = player->get_resource("de2_base.data.util.resource.types.Stone");
+			}
+		}
+		return false;
+	}
+
+	decltype(this->player_economies) next;
+	for (const auto &[id, player] : this->players) {
+		next.emplace(id, PlayerEconomy{
+			.wood = player->get_resource("de2_base.data.util.resource.types.Wood"),
+			.food = player->get_resource("de2_base.data.util.resource.types.Food"),
+			.gold = player->get_resource("de2_base.data.util.resource.types.Gold"),
+			.stone = player->get_resource("de2_base.data.util.resource.types.Stone"),
+		});
+	}
+	for (const auto &[id, entity] : this->pop_entities) {
+		if (entity->is_dead()) {
+			continue;
+		}
+		auto &cached = this->entity_cache[id];
+		if (not cached.owner) {
+			cached.owner = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
+		}
+		if (not cached.owner) {
+			continue;
+		}
+		const auto owner = cached.owner->get_owners().get(at);
+		const auto econ_it = next.find(owner);
+		if (econ_it == next.end()) {
+			continue;
+		}
+		const auto build = entity->try_get_component_as<component::Build>(component::component_t::BUILD);
+		const bool finished = not build or not build->is_under_construction();
+		econ_it->second.population += entity->population_used;
+		if (finished) {
+			econ_it->second.population_capacity += entity->population_provided;
+		}
+	}
+	for (auto &[id, economy] : next) {
+		economy.population_capacity = std::min(economy.population_capacity, this->population_limit);
+	}
+	{
+		std::unique_lock lock{this->economy_mutex};
+		this->player_economies = std::move(next);
+	}
+	this->population_dirty = false;
+	return true;
 }
 
 void GameState::restore_exploration(std::map<player_id_t, VisibilitySnapshot> snapshots) {
@@ -296,10 +427,176 @@ void GameState::restore_exploration(std::map<player_id_t, VisibilitySnapshot> sn
 		    or snapshot.tiles.size() != snapshot.width * snapshot.height) {
 			throw Error{MSG(err) << "Invalid restored exploration for player " << player};
 		}
+		snapshot.explored_tiles = static_cast<size_t>(std::ranges::count_if(snapshot.tiles, [](auto tile) {
+			return tile != TileVisibility::Unexplored;
+		}));
 		restored.emplace(player, std::make_shared<VisibilitySnapshot>(std::move(snapshot)));
 	}
-	std::unique_lock lock{this->visibility_mutex};
-	this->visibility_by_player = std::move(restored);
+	{
+		std::unique_lock lock{this->visibility_mutex};
+		this->visibility_by_player = std::move(restored);
+	}
+	this->invalidate_visibility();
+	this->invalidate_economies();
+}
+
+bool GameState::ensure_visibility_updated(time::time_t at) {
+	if (not this->fog_of_war or not this->map) {
+		return false;
+	}
+	if (this->visibility_updated_at and *this->visibility_updated_at == at) {
+		return false;
+	}
+	this->update_visibility(at);
+	return true;
+}
+
+std::shared_ptr<VisibilitySnapshot> GameState::build_visibility_for_viewer(player_id_t viewer, time::time_t at) {
+	const auto &size = this->map->get_size();
+	auto snapshot = std::make_shared<VisibilitySnapshot>();
+	snapshot->width = size[0];
+	snapshot->height = size[1];
+
+	auto resolve_cached = [](EntityComponentCache &entry) {
+		if (not entry.pos) {
+			entry.pos = entry.entity->try_get_component_as<component::Position>(component::component_t::POSITION);
+		}
+		if (not entry.owner) {
+			entry.owner = entry.entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
+		}
+		return entry.pos != nullptr and entry.owner != nullptr;
+	};
+
+	if (this->no_fog_cheat or this->get_player(viewer)->is_resigned()) {
+		snapshot->tiles.resize(size[0] * size[1], TileVisibility::Visible);
+		snapshot->explored_tiles = snapshot->tiles.size();
+		snapshot->entities.reserve(this->entity_cache.size());
+		for (auto &[id, entry] : this->entity_cache) {
+			const auto &entity = entry.entity;
+			if ((entity->is_dead() and not entity->is_harvestable_carcass()) or entity->is_embarked()
+			    or not resolve_cached(entry)) {
+				continue;
+			}
+			const auto current = entry.pos->get_positions().get(at);
+			const auto entity_owner = entry.owner->get_owners().get(at);
+			snapshot->entities.push_back({id, entity_owner, current.ne.to_double(), current.se.to_double()});
+		}
+		std::ranges::sort(snapshot->entities, {}, &VisibleEntity::id);
+		return snapshot;
+	}
+
+	snapshot->tiles.resize(size[0] * size[1],
+	                       this->reveal_map_cheat ? TileVisibility::Explored : TileVisibility::Unexplored);
+	size_t explored = this->reveal_map_cheat ? snapshot->tiles.size() : 0;
+	if (not this->reveal_map_cheat) {
+		if (auto previous = this->visibility(viewer); previous
+		    and previous->width == snapshot->width and previous->height == snapshot->height) {
+			for (size_t idx = 0; idx < snapshot->tiles.size(); ++idx) {
+				if (previous->tiles[idx] != TileVisibility::Unexplored) {
+					snapshot->tiles[idx] = TileVisibility::Explored;
+					++explored;
+				}
+			}
+		}
+	}
+
+	for (const auto &[id, sight_entity] : this->sight_entities) {
+		if (sight_entity->is_dead() or sight_entity->is_embarked() or sight_entity->line_of_sight <= 0) {
+			continue;
+		}
+		auto cache_it = this->entity_cache.find(id);
+		if (cache_it == this->entity_cache.end() or not resolve_cached(cache_it->second)) {
+			continue;
+		}
+		const auto src_owner = cache_it->second.owner->get_owners().get(at);
+		const bool contributes = src_owner == viewer
+		                      or (this->share_allied_vision and this->are_allied(viewer, src_owner));
+		if (not contributes) {
+			continue;
+		}
+		const auto current = cache_it->second.pos->get_positions().get(at);
+		const double x = current.ne.to_double();
+		const double y = current.se.to_double();
+		const double radius = std::min(sight_entity->line_of_sight, std::hypot(size[0], size[1]));
+		const double radius_squared = radius * radius;
+		const auto x0 = std::max<int64_t>(0, std::floor(x - radius));
+		const auto y0 = std::max<int64_t>(0, std::floor(y - radius));
+		const auto x1 = std::min<int64_t>(size[0] - 1, std::floor(x + radius));
+		const auto y1 = std::min<int64_t>(size[1] - 1, std::floor(y + radius));
+		// Compare tile centers in map units so a diagonal tile is only
+		// revealed if it lies inside the same radius as a cardinal tile.
+		for (auto row = y0; row <= y1; ++row) {
+			for (auto col = x0; col <= x1; ++col) {
+				const double dx = col + 0.5 - x;
+				const double dy = row + 0.5 - y;
+				if (dx * dx + dy * dy <= radius_squared) {
+					auto &tile = snapshot->tiles[row * size[0] + col];
+					if (tile == TileVisibility::Unexplored) {
+						++explored;
+					}
+					tile = TileVisibility::Visible;
+				}
+			}
+		}
+		if (x >= 0 and y >= 0 and x < size[0] and y < size[1]) {
+			auto &tile = snapshot->tiles[static_cast<size_t>(y) * size[0] + static_cast<size_t>(x)];
+			if (tile == TileVisibility::Unexplored) {
+				++explored;
+			}
+			tile = TileVisibility::Visible;
+		}
+	}
+	snapshot->explored_tiles = explored;
+
+	for (auto &[id, entry] : this->entity_cache) {
+		const auto &entity = entry.entity;
+		const bool alive = not entity->is_dead();
+		if ((not alive and not entity->is_harvestable_carcass()) or entity->is_embarked()
+		    or not resolve_cached(entry)) {
+			continue;
+		}
+		const auto current = entry.pos->get_positions().get(at);
+		const double mx = current.ne.to_double();
+		const double my = current.se.to_double();
+		const auto owner = entry.owner->get_owners().get(at);
+		if ((alive and owner == viewer)
+		    or snapshot->at(std::floor(mx), std::floor(my)) == TileVisibility::Visible) {
+			snapshot->entities.push_back({id, owner, mx, my});
+		}
+	}
+	std::ranges::sort(snapshot->entities, {}, &VisibleEntity::id);
+	return snapshot;
+}
+
+void GameState::update_visibility_for_player(player_id_t viewer, time::time_t at) {
+	if (not this->fog_of_war or not this->map) {
+		return;
+	}
+	const auto pit = this->players.find(viewer);
+	if (pit == this->players.end() or pit->second->is_gaia) {
+		return;
+	}
+	auto snapshot = this->build_visibility_for_viewer(viewer, at);
+	{
+		std::unique_lock lock{this->visibility_mutex};
+		this->visibility_by_player.insert_or_assign(viewer, std::move(snapshot));
+	}
+	this->player_visibility_updated_at[viewer] = at;
+	this->economies_updated_at.reset();
+}
+
+bool GameState::ensure_visibility_for_player(player_id_t viewer, time::time_t at, time::time_t max_age) {
+	if (not this->fog_of_war or not this->map) {
+		return false;
+	}
+	if (const auto found = this->player_visibility_updated_at.find(viewer);
+	    found != this->player_visibility_updated_at.end()
+	    and at >= found->second and at - found->second <= max_age
+	    and this->visibility(viewer) != nullptr) {
+		return false;
+	}
+	this->update_visibility_for_player(viewer, at);
+	return true;
 }
 
 void GameState::update_visibility(time::time_t at) {
@@ -312,24 +609,43 @@ void GameState::update_visibility(time::time_t at) {
 		bool alive;
 	};
 	std::vector<SightSource> sources;
-	for (const auto &[id, entity] : this->game_entities) {
-		auto ownership = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
-		auto position = entity->try_get_component_as<component::Position>(component::component_t::POSITION);
-		if (ownership and position and (not entity->is_dead() or entity->is_harvestable_carcass())) {
-			auto current = position->get_positions().get(at);
-			sources.push_back({{id, ownership->get_owners().get(at), current.ne.to_double(), current.se.to_double()},
-			                   entity->line_of_sight, not entity->is_dead()});
+	sources.reserve(this->entity_cache.size());
+	std::unordered_map<player_id_t, std::vector<size_t>> sight_by_owner;
+	for (auto &[id, entry] : this->entity_cache) {
+		const auto &entity = entry.entity;
+		const bool alive = not entity->is_dead();
+		if ((not alive and not entity->is_harvestable_carcass()) or entity->is_embarked()) {
+			continue;
+		}
+		if (not entry.pos) {
+			entry.pos = entity->try_get_component_as<component::Position>(component::component_t::POSITION);
+		}
+		if (not entry.owner) {
+			entry.owner = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
+		}
+		if (entry.pos and entry.owner) {
+			const auto current = entry.pos->get_positions().get(at);
+			const auto entity_owner = entry.owner->get_owners().get(at);
+			if (alive and entity->line_of_sight > 0) {
+				sight_by_owner[entity_owner].push_back(sources.size());
+			}
+			sources.push_back({{id, entity_owner, current.ne.to_double(), current.se.to_double()},
+			                   entity->line_of_sight, alive});
 		}
 	}
 
 	const auto &size = this->map->get_size();
 	decltype(this->visibility_by_player) next;
 	for (const auto &[viewer, player] : this->players) {
+		if (player->is_gaia) {
+			continue;
+		}
 		auto snapshot = std::make_shared<VisibilitySnapshot>();
 		snapshot->width = size[0];
 		snapshot->height = size[1];
-		if (this->no_fog_cheat) {
+		if (this->no_fog_cheat or player->is_resigned()) {
 			snapshot->tiles.resize(size[0] * size[1], TileVisibility::Visible);
+			snapshot->explored_tiles = snapshot->tiles.size();
 			for (const auto &source : sources) {
 				snapshot->entities.push_back(source.entity);
 			}
@@ -339,42 +655,60 @@ void GameState::update_visibility(time::time_t at) {
 		}
 		snapshot->tiles.resize(size[0] * size[1],
 		                       this->reveal_map_cheat ? TileVisibility::Explored : TileVisibility::Unexplored);
-		if (auto previous = this->visibility(viewer); previous
-		    and previous->width == snapshot->width and previous->height == snapshot->height) {
-			for (size_t idx = 0; idx < snapshot->tiles.size(); ++idx) {
-				if (previous->tiles[idx] != TileVisibility::Unexplored) {
-					snapshot->tiles[idx] = TileVisibility::Explored;
-				}
-			}
-		}
-		for (const auto &source : sources) {
-			const auto [id, owner, x, y] = source.entity;
-			const bool contributes = owner == viewer
-			                      or (this->share_allied_vision and this->get_stance(viewer, owner) == DiplomaticStance::Ally);
-			if (not contributes or not source.alive or source.radius <= 0) {
-				continue;
-			}
-			const double radius = std::min(source.radius, std::hypot(size[0], size[1]));
-			const double radius_squared = radius * radius;
-			const auto x0 = std::max<int64_t>(0, std::floor(x - radius));
-			const auto y0 = std::max<int64_t>(0, std::floor(y - radius));
-			const auto x1 = std::min<int64_t>(size[0] - 1, std::floor(x + radius));
-			const auto y1 = std::min<int64_t>(size[1] - 1, std::floor(y + radius));
-			// Compare tile centers in map units so a diagonal tile is only
-			// revealed if it lies inside the same radius as a cardinal tile.
-			for (auto row = y0; row <= y1; ++row) {
-				for (auto col = x0; col <= x1; ++col) {
-					const double dx = col + 0.5 - x;
-					const double dy = row + 0.5 - y;
-					if (dx * dx + dy * dy <= radius_squared) {
-						snapshot->tiles[row * size[0] + col] = TileVisibility::Visible;
+		size_t explored = this->reveal_map_cheat ? snapshot->tiles.size() : 0;
+		if (not this->reveal_map_cheat) {
+			if (auto previous = this->visibility(viewer); previous
+			    and previous->width == snapshot->width and previous->height == snapshot->height) {
+				for (size_t idx = 0; idx < snapshot->tiles.size(); ++idx) {
+					if (previous->tiles[idx] != TileVisibility::Unexplored) {
+						snapshot->tiles[idx] = TileVisibility::Explored;
+						++explored;
 					}
 				}
 			}
-			if (x >= 0 and y >= 0 and x < size[0] and y < size[1]) {
-				snapshot->tiles[static_cast<size_t>(y) * size[0] + static_cast<size_t>(x)] = TileVisibility::Visible;
+		}
+		for (const auto &[src_owner, indices] : sight_by_owner) {
+			const bool contributes = src_owner == viewer
+			                      or (this->share_allied_vision and this->are_allied(viewer, src_owner));
+			if (not contributes) {
+				continue;
+			}
+			for (const size_t source_idx : indices) {
+				const auto &source = sources[source_idx];
+				const auto [id, owner, x, y] = source.entity;
+				(void)id;
+				(void)owner;
+				const double radius = std::min(source.radius, std::hypot(size[0], size[1]));
+				const double radius_squared = radius * radius;
+				const auto x0 = std::max<int64_t>(0, std::floor(x - radius));
+				const auto y0 = std::max<int64_t>(0, std::floor(y - radius));
+				const auto x1 = std::min<int64_t>(size[0] - 1, std::floor(x + radius));
+				const auto y1 = std::min<int64_t>(size[1] - 1, std::floor(y + radius));
+				// Compare tile centers in map units so a diagonal tile is only
+				// revealed if it lies inside the same radius as a cardinal tile.
+				for (auto row = y0; row <= y1; ++row) {
+					for (auto col = x0; col <= x1; ++col) {
+						const double dx = col + 0.5 - x;
+						const double dy = row + 0.5 - y;
+						if (dx * dx + dy * dy <= radius_squared) {
+							auto &tile = snapshot->tiles[row * size[0] + col];
+							if (tile == TileVisibility::Unexplored) {
+								++explored;
+							}
+							tile = TileVisibility::Visible;
+						}
+					}
+				}
+				if (x >= 0 and y >= 0 and x < size[0] and y < size[1]) {
+					auto &tile = snapshot->tiles[static_cast<size_t>(y) * size[0] + static_cast<size_t>(x)];
+					if (tile == TileVisibility::Unexplored) {
+						++explored;
+					}
+					tile = TileVisibility::Visible;
+				}
 			}
 		}
+		snapshot->explored_tiles = explored;
 		for (const auto &source : sources) {
 			const auto &marker = source.entity;
 			if ((source.alive and marker.owner == viewer)
@@ -385,8 +719,17 @@ void GameState::update_visibility(time::time_t at) {
 		std::ranges::sort(snapshot->entities, {}, &VisibleEntity::id);
 		next.emplace(viewer, std::move(snapshot));
 	}
-	std::unique_lock lock{this->visibility_mutex};
-	this->visibility_by_player = std::move(next);
+	{
+		std::unique_lock lock{this->visibility_mutex};
+		this->visibility_by_player = std::move(next);
+	}
+	this->visibility_updated_at = at;
+	for (const auto &[viewer, player] : this->players) {
+		if (not player->is_gaia) {
+			this->player_visibility_updated_at[viewer] = at;
+		}
+	}
+	this->economies_updated_at.reset();
 }
 
 void GameState::register_named_entity(const nyan::fqon_t &instance_fqon,
@@ -432,6 +775,98 @@ const std::shared_ptr<assets::ModManager> &GameState::get_mod_manager() const {
 
 void GameState::set_mod_manager(const std::shared_ptr<assets::ModManager> &mod_manager) {
 	this->mod_manager = mod_manager;
+}
+
+MarketPriceState GameState::get_market_state() const {
+	{
+		std::shared_lock lock{this->market_mutex};
+		if (this->market_initialized) {
+			return this->market_state;
+		}
+	}
+	std::unique_lock lock{this->market_mutex};
+	if (not this->market_initialized) {
+		MarketPriceState init;
+		if (this->db_view) {
+			try {
+				const auto read_price = [&](const char *fqon, int64_t fallback) -> int64_t {
+					const auto obj = this->db_view->get_object(fqon);
+					return std::llround(obj.get_float("ExchangeRate.base_price") * 100.0);
+				};
+				init.food_price = read_price("de2_base.data.util.resource.market_trading.MarketFoodExchangeRate", 100);
+				init.wood_price = read_price("de2_base.data.util.resource.market_trading.MarketWoodExchangeRate", 100);
+				init.stone_price = read_price("de2_base.data.util.resource.market_trading.MarketStoneExchangeRate", 130);
+				const auto buy_pool = this->db_view->get_object("de2_base.data.util.resource.market_trading.MarketBuyExchangePool");
+				init.base_fee = std::max(0.0, buy_pool.get_float("ExchangeMode.fee_multiplier") - 1.0);
+				const auto price_mode = this->db_view->get_object("de2_base.data.util.resource.market_trading.MarketBuyPriceMode");
+				init.price_step = std::max<int64_t>(1, std::llround(price_mode.get_float("Dynamic.change_value") * 100.0));
+				init.min_price = std::max<int64_t>(1, std::llround(price_mode.get_float("Dynamic.min_price") * 100.0));
+				init.max_price = std::max<int64_t>(init.min_price, std::llround(price_mode.get_float("Dynamic.max_price") * 100.0));
+				this->market_initialized = true;
+			}
+			catch (...) {
+				// Leave initialized=false when assets have not loaded market_trading yet.
+			}
+		}
+		this->market_state = init;
+	}
+	return this->market_state;
+}
+
+void GameState::set_market_state(const MarketPriceState &next) {
+	std::unique_lock lock{this->market_mutex};
+	this->market_state = next;
+	this->market_initialized = true;
+}
+
+TributeLedger GameState::get_tribute_ledger() const {
+	std::shared_lock lock{this->tribute_mutex};
+	return this->tribute_ledger;
+}
+
+void GameState::record_tribute(const TributeRecord &rec) {
+	std::unique_lock lock{this->tribute_mutex};
+	this->tribute_ledger.history.push_back(rec);
+}
+
+void GameState::set_tribute_ledger(const TributeLedger &ledger) {
+	std::unique_lock lock{this->tribute_mutex};
+	this->tribute_ledger = ledger;
+}
+
+void GameState::attach_renderer(const std::shared_ptr<renderer::RenderFactory> &rf) {
+	std::unique_lock lock{this->projectile_mutex};
+	this->render_factory = rf;
+}
+
+std::shared_ptr<renderer::RenderFactory> GameState::get_render_factory() const {
+	std::shared_lock lock{this->projectile_mutex};
+	return this->render_factory;
+}
+
+uint64_t GameState::add_projectile(ActiveProjectile projectile) {
+	std::unique_lock lock{this->projectile_mutex};
+	const uint64_t pid = this->next_projectile_id++;
+	projectile.id = pid;
+	this->active_projectiles.emplace(pid, std::move(projectile));
+	return pid;
+}
+
+void GameState::remove_projectile(uint64_t id) {
+	std::unique_lock lock{this->projectile_mutex};
+	this->active_projectiles.erase(id);
+}
+
+std::vector<ActiveProjectile> GameState::get_active_projectiles(time::time_t at) const {
+	std::shared_lock lock{this->projectile_mutex};
+	std::vector<ActiveProjectile> out;
+	out.reserve(this->active_projectiles.size());
+	for (const auto &[id, proj] : this->active_projectiles) {
+		if (proj.impact_time >= at) {
+			out.push_back(proj);
+		}
+	}
+	return out;
 }
 
 } // namespace openage::gamestate

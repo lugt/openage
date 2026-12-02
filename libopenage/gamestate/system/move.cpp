@@ -19,11 +19,14 @@
 
 #include "move.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
+#include "error/error.h"
 #include "event/event_loop.h"
 #include "event/evententity.h"
 #include "event/eventhandler.h"
@@ -142,12 +145,13 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 		return time::time_t::from_int(0);
 	}
 
-	auto move_component = std::dynamic_pointer_cast<component::Move>(
-		entity->get_component(component::component_t::MOVE));
+	auto move_component = entity->try_get_component_as<component::Move>(component::component_t::MOVE);
+	ENSURE(move_component != nullptr, "Entity " << entity->get_id() << " Move component is null.");
 	++move_component->generation;
 	auto move_ability = move_component->get_ability();
-	auto move_path_grid = move_ability.get<nyan::ObjectValue>("Move.path_type");
+	const auto path_type = entity->get_path_type();
 	auto pos_component = entity->try_get_component_as<component::Position>(component::component_t::POSITION);
+	ENSURE(pos_component != nullptr, "Entity " << entity->get_id() << " has no Position component.");
 	const auto current_pos = pos_component->get_positions().get(start_time);
 
 	// Find path. P4.4C: prefer the deterministic NavigationService
@@ -156,7 +160,7 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 	// fallback.
 	auto map = state->get_map();
 	std::vector<coord::phys3> waypoints;
-	auto nav_service = map ? map->get_navigation_service() : nullptr;
+	auto nav_service = map ? map->get_navigation_service(path_type) : nullptr;
 	if (nav_service) {
 		// Build a mover half-extents from the entity's footprint
 		// (Villager rx=0.2 / TC rx=2.0). When the entity has no
@@ -181,12 +185,45 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 		             << " dest=(" << target_cell.x << "," << target_cell.y << ")"
 		             << " mover_rx=" << mover_rx << " mover_ry=" << mover_ry);
 		const auto occupancy = map->get_dynamic_occupancy();
+		auto bounds_at_xy = [&](double x, double y) {
+			return component::FootprintBounds{x - mover_rx, y - mover_ry, x + mover_rx, y + mover_ry};
+		};
 		const component::FootprintBounds target_bounds{
 			target_cell.x + 0.5 - mover_rx, target_cell.y + 0.5 - mover_ry, target_cell.x + 0.5 + mover_rx, target_cell.y + 0.5 + mover_ry};
+		// If the unit stands on a sub-tile flush slot whose cell center is inside an
+		// inflated obstacle, step out to the closest clear adjacent cell center first.
+		openage::gamestate::scenario::CellPosition effective_start = start_cell;
+		if (not nav_service->is_walkable_for_mover(start_cell, mover)) {
+			double best_adj_dist = std::numeric_limits<double>::infinity();
+			for (int dy = -1; dy <= 1; ++dy) {
+				for (int dx = -1; dx <= 1; ++dx) {
+					if (dx == 0 and dy == 0) {
+						continue;
+					}
+					const openage::gamestate::scenario::CellPosition adj{start_cell.x + dx, start_cell.y + dy};
+					if (not nav_service->is_walkable_for_mover(adj, mover)) {
+						continue;
+					}
+					const double ax = adj.x + 0.5;
+					const double ay = adj.y + 0.5;
+					if (not nav_service->has_line_of_sight(current_pos.ne.to_double(), current_pos.se.to_double(), ax, ay, mover)) {
+						continue;
+					}
+					const double d = std::hypot(ax - current_pos.ne.to_double(), ay - current_pos.se.to_double());
+					if (d < best_adj_dist) {
+						best_adj_dist = d;
+						effective_start = adj;
+					}
+				}
+			}
+		}
 		pathfinding::NavigationService::Path path_result;
+		bool ran_dynamic_search = false;
+		bool rejected_by_dynamic = false;
 		// Searching the whole map cannot resolve an occupied destination.
 		if (not occupancy or occupancy->can_occupy(entity->get_id(), target_bounds)) {
-			path_result = nav_service->request_path(start_cell, target_cell, mover, [&](auto from, auto to) {
+			ran_dynamic_search = true;
+			path_result = nav_service->request_path(effective_start, target_cell, mover, [&](auto from, auto to) {
 				if (not occupancy) {
 					return true;
 				}
@@ -194,13 +231,18 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 				const auto b = coord::tile{to.x, to.y}.to_phys3_center();
 				const component::FootprintBounds begin{a.ne.to_double() - mover_rx, a.se.to_double() - mover_ry, a.ne.to_double() + mover_rx, a.se.to_double() + mover_ry};
 				const component::FootprintBounds end{b.ne.to_double() - mover_rx, b.se.to_double() - mover_ry, b.ne.to_double() + mover_rx, b.se.to_double() + mover_ry};
-				return occupancy->can_occupy(entity->get_id(), ::openage::scenario::swept_aabb(begin, end));
+				if (not occupancy->can_occupy(entity->get_id(), ::openage::scenario::swept_aabb(begin, end))) {
+					rejected_by_dynamic = true;
+					return false;
+				}
+				return true;
 			});
 		}
-		if (path_result.result != pathfinding::GridAStarPathfinder::Result::PATH_FOUND) {
+		if (path_result.result != pathfinding::GridAStarPathfinder::Result::PATH_FOUND
+		    and (not ran_dynamic_search or rejected_by_dynamic)) {
 			// A temporary occupant must not make a reachable destination disappear.
 			// The movement clamp preserves clearance while the order waits to replan.
-			path_result = nav_service->request_path(start_cell, target_cell, mover);
+			path_result = nav_service->request_path(effective_start, target_cell, mover);
 		}
 		if (path_result.result
 		    != openage::pathfinding::GridAStarPathfinder::Result::PATH_FOUND) {
@@ -234,15 +276,49 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 			}
 			return time::time_t::from_int(0);
 		}
-		// Convert cell waypoints to phys3 centers.
-		waypoints.reserve(path_result.waypoints.size());
-		for (const auto &c : path_result.waypoints) {
-			waypoints.push_back(coord::tile{
+		// Build raw world-space waypoints starting at current_pos and ending at
+		// a clear sub-tile destination, then apply greedy LOS string-pulling.
+		std::vector<coord::phys3> raw_waypoints;
+		raw_waypoints.reserve(path_result.waypoints.size() + 2);
+		raw_waypoints.push_back(current_pos);
+		const size_t first_interior = (effective_start == start_cell) ? 1 : 0;
+		for (size_t i = first_interior; i + 1 < path_result.waypoints.size(); ++i) {
+			const auto &c = path_result.waypoints[i];
+			raw_waypoints.push_back(coord::tile{
 				static_cast<coord::tile_t>(c.x),
 				static_cast<coord::tile_t>(c.y)}.to_phys3_center());
 		}
-		log::log(DBG << "Move::move_default: A* waypoints=" << waypoints.size()
-		                   << " segments=" << (waypoints.size() > 0 ? waypoints.size() - 1 : 0));
+		const double inset = std::min(0.45, std::max(0.15, std::max(mover_rx, mover_ry)));
+		const double dest_x = std::clamp(destination.ne.to_double(),
+		                                 static_cast<double>(target_cell.x) + inset,
+		                                 static_cast<double>(target_cell.x) + 1.0 - inset);
+		const double dest_y = std::clamp(destination.se.to_double(),
+		                                 static_cast<double>(target_cell.y) + inset,
+		                                 static_cast<double>(target_cell.y) + 1.0 - inset);
+		coord::phys3 final_wp = coord::tile{
+			static_cast<coord::tile_t>(target_cell.x),
+			static_cast<coord::tile_t>(target_cell.y)}.to_phys3_center();
+		if (nav_service->is_position_clear(dest_x, dest_y, mover)
+		    and (not occupancy or occupancy->can_occupy(entity->get_id(), bounds_at_xy(dest_x, dest_y)))) {
+			final_wp = coord::phys3{
+				coord::phys_t::from_double(dest_x),
+				coord::phys_t::from_double(dest_y),
+				destination.up};
+		}
+		if (raw_waypoints.back() != final_wp) {
+			raw_waypoints.push_back(final_wp);
+		}
+		auto segment_ok = [&](const coord::phys3 &a, const coord::phys3 &b) {
+			if (not occupancy) {
+				return true;
+			}
+			const auto sa = bounds_at_xy(a.ne.to_double(), a.se.to_double());
+			const auto sb = bounds_at_xy(b.ne.to_double(), b.se.to_double());
+			return occupancy->can_occupy(entity->get_id(), ::openage::scenario::swept_aabb(sa, sb));
+		};
+		waypoints = nav_service->smooth_path(raw_waypoints, mover, segment_ok);
+		log::log(DBG << "Move::move_default: A* raw=" << raw_waypoints.size()
+		                   << " smoothed=" << waypoints.size());
 	}
 	else {
 		// Legacy flow-field pathfinder path. Kept for tests that
@@ -250,10 +326,10 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 		// loader, only synthetic terrain).
 		auto pathfinder = map->get_pathfinder();
 		log::log(DBG << "Move::move_default: entity=" << entity->get_id()
-		             << " path_type=" << move_path_grid->get_name()
+		             << " path_type=" << path_type
 		             << " current=(" << current_pos.ne << "," << current_pos.se << ")"
 		             << " dest=(" << destination.ne << "," << destination.se << ")");
-		auto grid_id = map->get_grid_id(move_path_grid->get_name());
+		auto grid_id = map->get_grid_id(path_type);
 		waypoints = find_path(pathfinder, grid_id, current_pos, destination, start_time);
 		log::log(DBG << "Move::move_default: grid_id=" << grid_id
 		                   << " waypoints=" << waypoints.size() << " total_time_so_far=0");
@@ -263,17 +339,25 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 	const auto duration = Move::move_along_path(entity, state, std::move(waypoints), start_time);
 	const auto reached = pos_component->get_positions().get(start_time + duration);
 	const bool obstructed = reached.ne != planned_goal.ne or reached.se != planned_goal.se;
-	// Bound persistent obstructions so an unreachable order cannot queue forever.
-	if (retry_on_block and obstructed and attempt < 120
+	// Bound persistent obstructions with exponential backoff so an unreachable
+	// order cannot flood pathfinding or event queues.
+	constexpr uint32_t MAX_REPLAN_ATTEMPTS = 12;
+	if (retry_on_block and obstructed and attempt < MAX_REPLAN_ATTEMPTS
 	    and state->get_event_loop() and entity->get_manager()) {
-		state->get_event_loop()->create_event("game.movement_arrived", entity->get_manager(), state, start_time + duration + time::time_t::from_double(0.25), {
-																																								  {"entity_id", entity->get_id()},
-																																								  {"retry_target", destination},
-																																								  {"generation", move_component->generation},
-																																								  {"attempt", attempt + 1},
-																																							  });
+		const double retry_delay = std::min(4.0, 0.25 * static_cast<double>(1u << std::min<uint32_t>(attempt, 4u)));
+		state->get_event_loop()->create_event(
+			"game.movement_arrived",
+			entity->get_manager(),
+			state,
+			start_time + duration + time::time_t::from_double(retry_delay),
+			{
+				{"entity_id", entity->get_id()},
+				{"retry_target", destination},
+				{"generation", move_component->generation},
+				{"attempt", attempt + 1},
+			});
 	}
-	else if (retry_on_block and obstructed and attempt == 120) {
+	else if (retry_on_block and obstructed and attempt == MAX_REPLAN_ATTEMPTS) {
 		log::log(WARN << "Movement replan limit reached for entity " << entity->get_id());
 	}
 	return duration;

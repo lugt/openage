@@ -122,6 +122,15 @@ void InputManager::set_motion(int x, int y) {
 	this->mouse_motion.y = y;
 }
 
+void InputManager::cancel_selection() {
+	if (this->game_controller and this->game_controller->has_drag_select_start()) {
+		this->game_controller->reset_drag_select();
+	}
+	if (this->hud_controller) {
+		this->hud_controller->cancel_selection();
+	}
+}
+
 bool InputManager::process(const QEvent &ev) {
 	input::Event input_ev{ev};
 
@@ -236,7 +245,7 @@ void setup_defaults(const std::shared_ptr<InputContext> &ctx) {
 
 	// also forward all other mouse button events
 	ctx->bind(event_class::MOUSE_BUTTON, {game_action, hud_action});
-	ctx->bind(event_class::MOUSE_BUTTON_DBL, {game_action});
+	ctx->bind(event_class::MOUSE_BUTTON_DBL, {game_action, hud_action});
 }
 
 

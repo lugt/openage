@@ -57,7 +57,7 @@ def simulation_demo(list argv):
         simulation_demo_c(simulation_test_id, root_cpp)
 
 
-def run_wallace_golden_case(str scenario_json, str asset_overlay, bint with_timings=False):
+def run_wallace_golden_case(str scenario_json, str asset_overlay, bint with_timings=False, bint with_ai_perf=False):
     """Run a tick-driven Wallace golden scenario and return canonical snapshot text."""
     from ..cvar.location import get_config_path
     from ..assets import get_asset_path
@@ -77,11 +77,18 @@ def run_wallace_golden_case(str scenario_json, str asset_overlay, bint with_timi
     )
     cdef string json_cpp = scenario_json.encode("utf-8")
     cdef string out_cpp
+    cdef string ai_perf_cpp
     cdef vector[double] timings
     with nogil:
-        out_cpp = run_wallace_golden_c(root_cpp, json_cpp, timings)
+        out_cpp = run_wallace_golden_c(root_cpp, json_cpp, timings, ai_perf_cpp)
     result = out_cpp.decode("utf-8")
+    ai_perf = ai_perf_cpp.decode("utf-8")
+    if with_timings and with_ai_perf:
+        names = ("load", "commands", "events", "visibility", "economy", "snapshot")
+        return result, dict(zip(names, timings, strict=True)), ai_perf
     if with_timings:
         names = ("load", "commands", "events", "visibility", "economy", "snapshot")
         return result, dict(zip(names, timings, strict=True))
+    if with_ai_perf:
+        return result, ai_perf
     return result

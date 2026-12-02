@@ -72,7 +72,7 @@ private:
 
 /**
  * QQuickWindow subclass that lets Qt Quick process input events natively first
- * and queues only events that QML did not accept for the game input pipeline.
+ * and keeps each mouse button gesture with the recipient of its press.
  */
 class QuickGlWindow final : public QQuickWindow {
 public:
@@ -83,14 +83,16 @@ public:
 protected:
 	bool event(QEvent *ev) override {
 		const auto type = ev->type();
-		const bool is_input =
-			type == QEvent::KeyPress
-			or type == QEvent::KeyRelease
-			or type == QEvent::MouseButtonPress
-			or type == QEvent::MouseButtonRelease
-			or type == QEvent::MouseButtonDblClick
-			or type == QEvent::MouseMove
-			or type == QEvent::Wheel;
+		const bool is_mouse = type == QEvent::MouseButtonPress
+		                   or type == QEvent::MouseButtonRelease
+		                   or type == QEvent::MouseButtonDblClick
+		                   or type == QEvent::MouseMove;
+		const bool is_input = is_mouse or type == QEvent::KeyPress
+		                   or type == QEvent::KeyRelease or type == QEvent::Wheel;
+		// Delivery may leave an ignored mouse event in a QML item's coordinate space.
+		const auto window_position = is_mouse
+		                               ? std::optional{static_cast<const QMouseEvent *>(ev)->position()}
+		                               : std::nullopt;
 
 		const bool is_touch =
 			type == QEvent::TouchBegin
@@ -105,9 +107,8 @@ protected:
 		}
 
 		const bool result = QQuickWindow::event(ev);
-
-		if (is_input and not ev->isAccepted() and this->event_handler) {
-			this->event_handler->enqueue(std::shared_ptr<QEvent>(ev->clone()));
+		if (is_input and this->event_handler) {
+			this->event_handler->route_input(*ev, window_position);
 		}
 
 		return result;
