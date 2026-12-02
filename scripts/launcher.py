@@ -1040,7 +1040,6 @@ def create_window(settings_path: Path = SETTINGS):
     CARD_SELECTED = "#323A4C"
     BORDER = "#343B4D"
     GOLD = "#E0B861"
-    GOLD_DARK = "#B88E38"
     FG = "#F2EEE5"
     MUTED = "#9CA3B4"
     GREEN = "#64C27B"
@@ -1052,6 +1051,44 @@ def create_window(settings_path: Path = SETTINGS):
     window.configure(bg=BG)
     window.columnconfigure(0, weight=1)
     window.rowconfigure(1, weight=1)
+
+    button_style = ttk.Style(window)
+    window.launcher_button_images = []
+
+    def set_button_style(role, foreground, surface, hover, pressed, padding):
+        # Aqua draws native button backgrounds regardless of the requested color.
+        def surface_image(color, border):
+            image = tk.PhotoImage(master=window, width=9, height=9)
+            image.put(border, to=(0, 0, 9, 9))
+            image.put(color, to=(1, 1, 8, 8))
+            window.launcher_button_images.append(image)
+            return image
+
+        style = f"Launcher{role}.TButton"
+        element = f"Launcher{role}.surface"
+        button_style.element_create(
+            element,
+            "image",
+            surface_image(surface, BORDER),
+            ("disabled", surface_image(CARD, BORDER)),
+            ("pressed", surface_image(pressed, GOLD)),
+            ("focus", surface_image(hover, GOLD)),
+            ("active", surface_image(hover, MUTED)),
+            border=2,
+            sticky="nsew",
+        )
+        label = ("Button.label", {"sticky": "nsew"})
+        padded_label = ("Button.padding", {"sticky": "nsew", "children": [label]})
+        button_style.layout(style, [(element, {"sticky": "nsew", "children": [padded_label]})])
+        button_style.configure(style, foreground=foreground, padding=padding, anchor="center")
+        button_style.map(style, foreground=[("disabled", MUTED), ("!disabled", foreground)])
+        return style
+
+    toolbar_button = set_button_style("Toolbar", FG, "#303B4C", "#40506A", "#253246", (12, 6))
+    footer_button = set_button_style("Footer", FG, "#303B4C", "#40506A", "#253246", (12, 8))
+    stop_button = set_button_style("Stop", "#FFF0F1", "#813844", "#963F4D", "#702E39", (12, 8))
+    play_button = set_button_style("Play", BG, GOLD, "#F1CC84", "#C49B50", (20, 8))
+    button_style.configure(play_button, font=("TkDefaultFont", 12, "bold"))
 
     variables: dict[str, tk.Variable] = {}
     for field in fields(Options):
@@ -2126,84 +2163,48 @@ def create_window(settings_path: Path = SETTINGS):
             request_stop()
 
     # Wire remaining buttons
-    tk.Button(
+    ttk.Button(
         header_btns,
         text="新建标准游戏",
         command=open_standard_game,
-        bg=CARD,
-        fg=GOLD,
-        activebackground=CARD_SELECTED,
-        activeforeground=GOLD,
-        bd=0,
-        padx=12,
-        pady=5,
+        style=toolbar_button,
         cursor="hand2",
     ).pack(side="left", padx=(0, 8))
-    tk.Button(
+    ttk.Button(
         header_btns,
-        text="🔄 刷新战役",
+        text="刷新战役",
         command=refresh_catalog_ui,
-        bg=CARD,
-        fg=FG,
-        activebackground=CARD_SELECTED,
-        activeforeground=GOLD,
-        bd=0,
-        padx=10,
-        pady=5,
+        style=toolbar_button,
         cursor="hand2",
     ).pack(side="left", padx=(0, 8))
-    tk.Button(
+    ttk.Button(
         header_btns,
-        text="⚙ 高级选项与工具",
+        text="高级选项与工具",
         command=lambda: show_advanced(),
-        bg=CARD,
-        fg=GOLD,
-        activebackground=CARD_SELECTED,
-        activeforeground=GOLD,
-        bd=0,
-        padx=12,
-        pady=5,
+        style=toolbar_button,
         cursor="hand2",
     ).pack(side="left")
 
-    tk.Button(
+    ttk.Button(
         btn_bar,
-        text="⚙ 高级选项",
+        text="高级选项",
         command=lambda: show_advanced(),
-        bg=CARD,
-        fg=FG,
-        activebackground=CARD_SELECTED,
-        activeforeground=GOLD,
-        bd=0,
-        padx=12,
-        pady=8,
+        style=footer_button,
         cursor="hand2",
     ).pack(side="left", padx=4)
-    stop_btn = tk.Button(
+    stop_btn = ttk.Button(
         btn_bar,
-        text="⏹ 停止",
+        text="停止",
         command=request_stop,
         state="disabled",
-        bg=CARD,
-        fg=RED,
-        disabledforeground=MUTED,
-        bd=0,
-        padx=12,
-        pady=8,
+        style=stop_button,
     )
     stop_btn.pack(side="left", padx=4)
-    play_btn = tk.Button(
+    play_btn = ttk.Button(
         btn_bar,
-        text="▶  开始战役",
+        text="开始战役",
         command=lambda: launch("game"),
-        bg=GOLD,
-        fg="#161920",
-        activebackground=GOLD_DARK,
-        activeforeground="#161920",
-        font=("TkDefaultFont", 12, "bold"),
-        bd=0,
-        padx=22,
-        pady=8,
+        style=play_button,
         cursor="hand2",
     )
     play_btn.pack(side="left", padx=(6, 0))
