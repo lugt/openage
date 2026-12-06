@@ -3,6 +3,9 @@
 Game simulation in openage is event-driven. The internal event system
 manages the creation, scheduling, and execution of these events.
 
+After a repeating event fires, its handler must predict a strictly later execution time or return `time::TIME_MIN` to stop repeating.
+Rescheduling at the same or an earlier time raises an error because the event queue may otherwise stop advancing.
+
 1. [Architecture](#architecture)
 2. [Event Handler Setup](#event-handler-setup)
 3. [Event Instances](#event-instances)

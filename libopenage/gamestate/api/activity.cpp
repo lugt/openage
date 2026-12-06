@@ -3,6 +3,7 @@
 #include "activity.h"
 
 #include "gamestate/api/definitions.h"
+#include "gamestate/api/util.h"
 
 import nyan;
 
@@ -10,8 +11,7 @@ import nyan;
 namespace openage::gamestate::api {
 
 bool APIActivity::is_activity(const nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.util.activity.Activity";
+	return has_primary_parent(obj, "engine.util.activity.Activity");
 }
 
 nyan::Object APIActivity::get_start(const nyan::Object &activity) {
@@ -23,13 +23,11 @@ nyan::Object APIActivity::get_start(const nyan::Object &activity) {
 
 
 bool APIActivityNode::is_node(const nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.util.activity.node.Node";
+	return has_primary_parent(obj, "engine.util.activity.node.Node");
 }
 
 activity::node_t APIActivityNode::get_type(const nyan::Object &node) {
-	nyan::fqon_t immediate_parent = node.get_parents()[0];
-	return ACTIVITY_NODE_DEFS.get(immediate_parent);
+	return ACTIVITY_NODE_DEFS.get(require_primary_parent(node));
 }
 
 std::vector<nyan::Object> APIActivityNode::get_next(const nyan::Object &node) {
@@ -57,6 +55,8 @@ std::vector<nyan::Object> APIActivityNode::get_next(const nyan::Object &node) {
 		std::vector<nyan::Object> next_nodes;
 		for (auto &condition : conditions->get()) {
 			auto condition_value = std::dynamic_pointer_cast<nyan::ObjectValue>(condition.get_ptr());
+			ENSURE(condition_value, "Expected an object in " << node.get_name()
+			                         << ".XORGate.next at index " << next_nodes.size());
 			auto condition_obj = db_view->get_object(condition_value->get_name());
 
 			auto next_node_value = condition_obj.get<nyan::ObjectValue>("Condition.next");
@@ -75,6 +75,7 @@ std::vector<nyan::Object> APIActivityNode::get_next(const nyan::Object &node) {
 		std::vector<nyan::Object> next_nodes;
 		for (auto &next_node : next->get()) {
 			auto next_node_value = std::dynamic_pointer_cast<nyan::ObjectValue>(next_node.second.get_ptr());
+			ENSURE(next_node_value, "Expected an object in " << node.get_name() << ".XOREventGate.next");
 			next_nodes.push_back(db_view->get_object(next_node_value->get_name()));
 		}
 
@@ -96,18 +97,15 @@ system::system_id_t APIActivityNode::get_system_id(const nyan::Object &ability_n
 }
 
 bool APIActivityCondition::is_condition(const nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.util.activity.condition.Condition";
+	return has_primary_parent(obj, "engine.util.activity.condition.Condition");
 }
 
 activity::condition_t APIActivityCondition::get_condition(const nyan::Object &condition) {
-	nyan::fqon_t immediate_parent = condition.get_parents()[0];
-	return ACTIVITY_CONDITIONS.get(immediate_parent);
+	return ACTIVITY_CONDITIONS.get(require_primary_parent(condition));
 }
 
 bool APIActivityEvent::is_event(const nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.util.activity.event.Event";
+	return has_primary_parent(obj, "engine.util.activity.event.Event");
 }
 
 activity::event_primer_t APIActivityEvent::get_primer(const nyan::Object &event) {

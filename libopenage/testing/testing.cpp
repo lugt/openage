@@ -160,6 +160,10 @@ void mouse_selection_regression() {
 
 
 void presenter_without_scenario() {
+void nyan_input_bounds() {
+	gamestate::tests::nyan_input_bounds();
+}
+
 	presenter::tests::without_scenario();
 }
 

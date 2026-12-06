@@ -36,9 +36,10 @@ namespace openage::renderer::resources::parser {
  * @return Struct containing the attribute data.
  */
 LayerData parse_layer(const std::vector<std::string> &args) {
+	require_arguments(args, 2);
 	LayerData layer;
 
-	layer.layer_id = std::stoul(args[1]);
+	layer.layer_id = parse_unsigned(args[1]);
 
 	// Optional arguments
 	auto keywordfuncs = std::unordered_map<std::string, std::function<void(std::vector<std::string>)>>{
@@ -54,17 +55,17 @@ LayerData parse_layer(const std::vector<std::string> &args) {
 			}
 		}),
 		std::make_pair("position", [&](const std::vector<std::string> &keywordargs) {
-			layer.position = std::stoul(keywordargs[1]);
+			layer.position = parse_unsigned(keywordargs[1]);
 		}),
 		std::make_pair("time_per_frame", [&](const std::vector<std::string> &keywordargs) {
-			layer.time_per_frame = std::stof(keywordargs[1]);
+			layer.time_per_frame = parse_float(keywordargs[1]);
 		}),
 		std::make_pair("replay_delay", [&](const std::vector<std::string> &keywordargs) {
-			layer.replay_delay = std::stof(keywordargs[1]);
+			layer.replay_delay = parse_float(keywordargs[1]);
 		})};
 
 	for (size_t i = 2; i < args.size(); ++i) {
-		std::vector<std::string> keywordargs{util::split(args[i], '=')};
+		auto keywordargs = parse_keyword_argument(args[i]);
 
 		// TODO: Avoid double lookup with keywordfuncs.find(args[0])
 		if (not keywordfuncs.contains(keywordargs[0])) [[unlikely]] {
@@ -88,18 +89,19 @@ LayerData parse_layer(const std::vector<std::string> &args) {
  * @return Struct containing the attribute data.
  */
 AngleData parse_angle(const std::vector<std::string> &args) {
+	require_arguments(args, 2);
 	AngleData angle;
 
-	angle.degree = std::stoul(args[1]);
+	angle.degree = parse_unsigned(args[1]);
 
 	// Optional arguments
 	auto keywordfuncs = std::unordered_map<std::string, std::function<void(std::vector<std::string>)>>{
 		std::make_pair("mirror_from", [&](const std::vector<std::string> &keywordargs) {
-			angle.mirror_from = std::stoul(keywordargs[1]);
+			angle.mirror_from = parse_signed(keywordargs[1]);
 		})};
 
 	for (size_t i = 2; i < args.size(); ++i) {
-		std::vector<std::string> keywordargs{util::split(args[i], '=')};
+		auto keywordargs = parse_keyword_argument(args[i]);
 
 		// TODO: Avoid double lookup with keywordfuncs.find(args[0])
 		if (not keywordfuncs.contains(keywordargs[0])) [[unlikely]] {
@@ -123,13 +125,14 @@ AngleData parse_angle(const std::vector<std::string> &args) {
  * @return Struct containing the attribute data.
  */
 FrameData parse_frame(const std::vector<std::string> &args) {
+	require_arguments(args, 6);
 	FrameData frame;
 
-	frame.index = std::stoul(args[1]);
-	frame.angle = std::stoul(args[2]);
-	frame.layer_id = std::stoul(args[3]);
-	frame.texture_id = std::stoul(args[4]);
-	frame.subtex_id = std::stoul(args[5]);
+	frame.index = parse_unsigned(args[1]);
+	frame.angle = parse_unsigned(args[2]);
+	frame.layer_id = parse_unsigned(args[3]);
+	frame.texture_id = parse_unsigned(args[4]);
+	frame.subtex_id = parse_unsigned(args[5]);
 
 	return frame;
 }
@@ -250,7 +253,8 @@ Animation2dInfo parse_sprite_file(const util::Path &path,
 		// degree in the file is the angle center
 		// we have to calculate the angle start
 		// (between the angle center and the previous angle's center)
-		float prev_angle_degree = angles.at(angles.size() - 1).degree;
+		ENSURE(not angles.empty(), "Missing sprite angles in " << path);
+		float prev_angle_degree = angles.back().degree;
 		float angle_start = 0;
 
 		for (auto angle : angles) {

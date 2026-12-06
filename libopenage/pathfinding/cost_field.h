@@ -86,10 +86,7 @@ public:
 	 * @param cost Cost to set.
 	 * @param valid_until Time at which the cost value expires.
 	 */
-	inline void set_cost(size_t idx, cost_t cost, const time::time_t &valid_until) {
-		this->cells[idx] = cost;
-		this->valid_until = valid_until;
-	}
+	void set_cost(size_t idx, cost_t cost, const time::time_t &valid_until);
 
 	/**
 	 * Get the cost field values.
@@ -121,6 +118,8 @@ public:
 	void clear_dirty();
 
 private:
+	size_t cell_index(size_t x, size_t y) const;
+
 	/**
 	 * Side length of the field.
 	 */

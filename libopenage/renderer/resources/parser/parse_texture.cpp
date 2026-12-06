@@ -51,12 +51,13 @@ static constexpr size_t guess_row_alignment(size_t width) {
  * @return Path to the image resource.
  */
 std::string parse_imagefile(const std::vector<std::string> &args) {
+	require_arguments(args, 2);
 	// TODO: Splitting at the space char assumes that the path string contains no
 	// space. While the space char is not allowed because of nyan naming requirements,
 	// it should result in an error if wrongly used here.
 
 	// Call substr() to get rid of the quotes
-	return args[1].substr(1, args[1].size() - 2);
+	return parse_quoted_path(args[1]);
 }
 
 /**
@@ -68,10 +69,11 @@ std::string parse_imagefile(const std::vector<std::string> &args) {
  * @return Struct containing the attribute data.
  */
 SizeData parse_size(const std::vector<std::string> &args) {
+	require_arguments(args, 3);
 	SizeData size;
 
-	size.width = std::stoul(args[1]);
-	size.height = std::stoul(args[2]);
+	size.width = parse_unsigned(args[1]);
+	size.height = parse_unsigned(args[2]);
 
 	return size;
 }
@@ -85,6 +87,7 @@ SizeData parse_size(const std::vector<std::string> &args) {
  * @return Struct containing the attribute data.
  */
 PixelFormatData parse_pxformat(const std::vector<std::string> &args) {
+	require_arguments(args, 2);
 	PixelFormatData pxformat;
 
 	// Only accepted format
@@ -103,7 +106,7 @@ PixelFormatData parse_pxformat(const std::vector<std::string> &args) {
 
 	// Optional arguments
 	for (size_t i = 2; i < args.size(); ++i) {
-		std::vector<std::string> keywordargs{util::split(args[i], '=')};
+		auto keywordargs = parse_keyword_argument(args[i]);
 
 		// TODO: Avoid double lookup with keywordfuncs.find(args[0])
 		if (not keywordfuncs.contains(keywordargs[0])) [[unlikely]] {
@@ -127,14 +130,15 @@ PixelFormatData parse_pxformat(const std::vector<std::string> &args) {
  * @return Struct containing the attribute data.
  */
 SubtextureData parse_subtex(const std::vector<std::string> &args) {
+	require_arguments(args, 7);
 	SubtextureData subtex;
 
-	subtex.xpos = std::stoi(args[1]);
-	subtex.ypos = std::stoi(args[2]);
-	subtex.xsize = std::stoul(args[3]);
-	subtex.ysize = std::stoul(args[4]);
-	subtex.xanchor = std::stoi(args[5]);
-	subtex.yanchor = std::stoi(args[6]);
+	subtex.xpos = parse_unsigned(args[1]);
+	subtex.ypos = parse_unsigned(args[2]);
+	subtex.xsize = parse_unsigned(args[3]);
+	subtex.ysize = parse_unsigned(args[4]);
+	subtex.xanchor = parse_signed(args[5]);
+	subtex.yanchor = parse_signed(args[6]);
 
 	return subtex;
 }
@@ -150,8 +154,8 @@ Texture2dInfo parse_texture_file(const util::Path &path) {
 	auto lines = file.get_lines();
 
 	std::string imagefile;
-	SizeData size;
-	PixelFormatData pxformat;
+	SizeData size{};
+	PixelFormatData pxformat{pixel_format::rgba8, false};
 	std::vector<SubtextureData> subtexs;
 
 	auto keywordfuncs = std::unordered_map<std::string, std::function<void(const std::vector<std::string> &)>>{
@@ -195,9 +199,15 @@ Texture2dInfo parse_texture_file(const util::Path &path) {
 		keywordfuncs[args[0]](args);
 	}
 
+	ENSURE(not imagefile.empty(), "Missing texture imagefile in " << path);
+	ENSURE(size.width > 0 and size.height > 0, "Missing or invalid texture dimensions in " << path);
 	std::vector<Texture2dSubInfo> subinfos;
 
 	for (auto subtex : subtexs) {
+		ENSURE(subtex.xpos <= size.width and subtex.ypos <= size.height
+		           and subtex.xsize <= size.width - subtex.xpos
+		           and subtex.ysize <= size.height - subtex.ypos,
+		       "Subtexture " << subinfos.size() << " exceeds atlas dimensions in " << path);
 		subinfos.emplace_back(subtex.xpos,
 		                      subtex.ypos,
 		                      subtex.xsize,

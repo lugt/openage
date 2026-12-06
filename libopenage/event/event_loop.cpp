@@ -155,6 +155,11 @@ int EventLoop::execute_events(const time::time_t &time_until,
 					target, state, event->get_time());
 
 				if (new_time != time::TIME_MIN) {
+					ENSURE(new_time > event->get_time(),
+					       "Repeat event " << event->get_eventhandler()->id()
+					                       << " predicted time " << new_time
+					                       << " after executing at " << event->get_time()
+					                       << ". Repeat events must advance time.");
 					event->set_time(new_time);
 
 					log::log(DBG << "Loop: repeating event \"" << event->get_eventhandler()->id()

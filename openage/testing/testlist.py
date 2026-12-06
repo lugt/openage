@@ -8,6 +8,8 @@ def doctest_modules():
     Yields the names of all Python modules that shall be tested during doctest.
     """
 
+    yield "openage.convert.entity_object.export.metadata_export"
+    yield "openage.util.bytequeue"
     yield "openage.util.math"
     yield "openage.util.strings"
     yield "openage.util.system"
@@ -75,6 +77,9 @@ def tests_py():
     )
     yield ("openage.nyan.tests.number_typing", "strict int/float typing of nyan members")
     yield ("openage.testing.misc_cpp.enum", "tests the interface for C++'s util::Enum class")
+    yield "openage.nyan.tests.fqon_bounds"
+    yield "openage.convert.value_object.read.media.tests.input_bounds"
+    yield "openage.convert.value_object.read.media.tests.slp_input_bounds"
     yield ("openage.util.fslike.test.test", "test the filesystem abstraction subsystem")
     yield ("openage.util.fslike.cpp_tests.test", "access Python fslikes through C++ paths")
     yield "openage.util.threading.test_concurrent_chain"
@@ -150,6 +155,8 @@ def tests_cpp():
     yield "openage::gamestate::event::tests::construction_schedule"
     yield "openage::gamestate::event::tests::building_placement_anchor"
     yield "openage::gamestate::event::tests::production_checkpoint"
+    yield "openage::testing::nyan_input_bounds"
+    yield "openage::renderer::resources::parser::tests::argument_bounds"
     yield "openage::gamestate::tests::save_format"
     yield (
         "openage::testing::wildlife_behavior",
@@ -216,6 +223,7 @@ def tests_cpp():
 
 def demos_cpp():
     """
+    yield "openage::path::tests::field_bounds", "pathfinding"
     Yields tuples of (name, description) for all C++ demo methods.
     """
 
@@ -233,6 +241,7 @@ def demos_cpp():
     yield ("openage::log::tests::demo", "showcases the logging system")
     yield ("openage::pyinterface::tests::err_py_to_cpp_demo", "translates a Python exception to C++")
     yield ("openage::pyinterface::tests::pyobject_demo", "a tiny interactive interpreter using PyObjectRef")
+    yield "openage::event::tests::repeat_time_bounds"
 
 
 def benchmark_cpp():

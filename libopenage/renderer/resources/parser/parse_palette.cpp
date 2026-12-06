@@ -31,7 +31,8 @@ namespace openage::renderer::resources::parser {
  * @return Version number.
  */
 size_t parse_entries(const std::vector<std::string> &args) {
-	return std::stoul(args[1]);
+	require_arguments(args, 2);
+	return parse_unsigned(args[1]);
 }
 
 /**
@@ -49,7 +50,7 @@ std::vector<uint8_t> parse_colours(const std::vector<std::string> &lines) {
 	for (size_t i = 1; i < lines.size() - 1; ++i) {
 		std::vector<std::string> line_args{util::split(lines[i], ' ')};
 		for (auto arg : line_args) {
-			auto channel = std::stoul(arg);
+			auto channel = parse_unsigned(arg);
 
 			if (channel > 255) [[unlikely]] {
 				throw Error(MSG(err) << "Reading .opal file failed. Reason: "
@@ -135,6 +136,8 @@ PaletteInfo parse_palette_file(const util::Path &path) {
 		}
 	}
 
+	ENSURE(colours.size() % 4 == 0 and colours.size() / 4 == entries,
+	       "Palette " << path << " declares " << entries << " entries but has " << colours.size() << " channels");
 	return PaletteInfo(colours);
 }
 

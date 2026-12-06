@@ -250,6 +250,7 @@ public:
 	 */
 	elem_ptr erase(const time::time_t &time,
 	               const elem_ptr &hint) {
+		ENSURE(time != time::TIME_MIN, "Cannot erase the default keyframe");
 		return this->erase_group(time, this->last(time, hint));
 	}
 
@@ -438,6 +439,7 @@ template <typename T>
 typename KeyframeContainer<T>::elem_ptr
 KeyframeContainer<T>::insert_before(const KeyframeContainer<T>::keyframe_t &e,
                                     const KeyframeContainer<T>::elem_ptr &hint) {
+	ENSURE(e.time() != time::TIME_MIN, "Cannot insert a second default keyframe");
 	elem_ptr at = this->last(e.time(), hint);
 
 	if (at == this->container.size()) {
@@ -465,6 +467,11 @@ typename KeyframeContainer<T>::elem_ptr
 KeyframeContainer<T>::insert_overwrite(const KeyframeContainer<T>::keyframe_t &e,
                                        const KeyframeContainer<T>::elem_ptr &hint,
                                        bool overwrite_all) {
+	if (e.time() == time::TIME_MIN) {
+		this->container.front() = e;
+		return 0;
+	}
+
 	elem_ptr at = this->last(e.time(), hint);
 	const elem_ptr end = this->container.size();
 
@@ -494,6 +501,7 @@ template <typename T>
 typename KeyframeContainer<T>::elem_ptr
 KeyframeContainer<T>::insert_after(const KeyframeContainer<T>::keyframe_t &e,
                                    const KeyframeContainer<T>::elem_ptr &hint) {
+	ENSURE(e.time() != time::TIME_MIN, "Cannot insert a second default keyframe");
 	elem_ptr at = this->last(e.time(), hint);
 	const elem_ptr end = this->container.size();
 
@@ -512,6 +520,7 @@ KeyframeContainer<T>::insert_after(const KeyframeContainer<T>::keyframe_t &e,
 template <typename T>
 typename KeyframeContainer<T>::elem_ptr
 KeyframeContainer<T>::erase_after(KeyframeContainer<T>::elem_ptr last_valid) {
+	ENSURE(last_valid <= this->container.size(), "Invalid keyframe index " << last_valid);
 	// exclude the last_valid element from deletion
 	if (last_valid != this->container.size()) {
 		// Delete everything to the end.
@@ -529,6 +538,8 @@ KeyframeContainer<T>::erase_after(KeyframeContainer<T>::elem_ptr last_valid) {
 template <typename T>
 typename KeyframeContainer<T>::elem_ptr
 KeyframeContainer<T>::erase(KeyframeContainer<T>::elem_ptr e) {
+	ENSURE(e != 0, "Cannot erase the default keyframe");
+	ENSURE(e < this->container.size(), "Invalid keyframe index " << e);
 	this->container.erase(this->begin() + e);
 	return e;
 }

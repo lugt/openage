@@ -308,9 +308,7 @@ void Game::load_scenario(const std::shared_ptr<TerrainFactory> &terrain_factory,
 	//    surfaces authoring errors at scenario-load time rather than
 	//    later as cryptic missing-field errors.
 	if (not api::APIScenario::is_scenario(scenario_obj)) {
-		throw Error{ERR << "load_scenario: " << scenario_fqon
-		                << " is not a Scenario (parent="
-		                << scenario_obj.get_parents()[0] << ")"};
+		throw Error{ERR << "load_scenario: " << scenario_fqon << " is not a Scenario"};
 	}
 
 	// 3. Read total map size and chunk layouts from the scenario.
@@ -352,6 +350,8 @@ void Game::load_scenario(const std::shared_ptr<TerrainFactory> &terrain_factory,
 			// tile_fqons is orderedset(text): each element is a Text value
 			// holding a terrain FQON string.
 			auto fqon_val = std::dynamic_pointer_cast<nyan::Text>(tile_val.get_ptr());
+			ENSURE(fqon_val, "Expected a terrain FQON in " << chunk_layout.get_name()
+			                 << ".tile_fqons at index " << tile_fqons.size());
 			tile_fqons.push_back(fqon_val->get());
 		}
 

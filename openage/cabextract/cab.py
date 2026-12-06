@@ -19,7 +19,7 @@ from typing import Generator
 from ..log import dbg
 from ..util.filelike.readonly import PosSavingReadOnlyFileLikeObject
 from ..util.filelike.stream import StreamFragment
-from ..util.files import read_guaranteed, read_nullterminated_string
+from ..util.files import read_guaranteed, read_nullterminated_string, require_file_range
 from ..util.fslike.filecollection import FileCollection, FileEntry
 from ..util.strings import try_decode
 from ..util.struct import Flags, NamedStruct
@@ -257,6 +257,9 @@ class CABFile(FileCollection):
     def __init__(self, cab: FileLikeObject, offset: int = 0):
         super().__init__()
 
+        if offset < 0:
+            raise ValueError("CAB offset must be non-negative")
+
         # read header
         cab.seek(offset)
         header = CFHeader.read(cab)
@@ -264,6 +267,14 @@ class CABFile(FileCollection):
         # verify magic number
         if header.signature != b"MSCF":
             raise SyntaxError("invalid CAB file signature: " + repr(header.signature))
+
+        require_file_range(header.cbCabinet, 0, CFHeader.size(), "CAB header")
+        get_size = getattr(cab, "get_size", None)
+        file_size = get_size() if get_size else -1
+        if file_size >= 0:
+            require_file_range(file_size, offset, header.cbCabinet, "CAB container")
+        cab = StreamFragment(cab, offset, header.cbCabinet)
+        cab.seek(CFHeader.size())
 
         # read reserve header, if present
         if header.flags.reserve_present:
@@ -287,12 +298,12 @@ class CABFile(FileCollection):
         dbg(header)
         self.header = header
 
-        self.folders = tuple(self.read_folder_headers(cab, offset))
+        self.folders = tuple(self.read_folder_headers(cab, 0))
 
         # {filename: fileobj}, {subdirname: subdir}
         self.rootdir = OrderedDict(), OrderedDict()
 
-        for fileobj in self.read_file_headers(cab, offset):
+        for fileobj in self.read_file_headers(cab, 0):
             if self.is_file(fileobj.path) or self.is_dir(fileobj.path):
                 raise ValueError("CABFile has multiple entries with the same path: " + "/".join(fileobj.path))
 
@@ -313,6 +324,10 @@ class CABFile(FileCollection):
         Yields all folders.
         """
         # read folder headers
+        folder_size = CFFolder.size() + self.header.reserved_data.cbCFFolder
+        require_file_range(
+            self.header.cbCabinet, cab.tell(), self.header.cFolders * folder_size, "CAB folder headers"
+        )
         for _ in range(self.header.cFolders):
             folder = CFFolder.read(cab)
 
@@ -320,6 +335,12 @@ class CABFile(FileCollection):
             folder.reserved = read_guaranteed(cab, self.header.reserved_data.cbCFFolder)
 
             # create compressed data stream
+            require_file_range(
+                self.header.cbCabinet,
+                folder.coffCabStart,
+                folder.cCFData * (CFData.size() + self.header.reserved_data.cbCFData),
+                "CAB data block headers",
+            )
             compressed_data_stream = CABFolderStream(
                 cab, folder.coffCabStart + offset, folder.cCFData, self.header.reserved_data.cbCFData
             )
@@ -363,6 +384,7 @@ class CABFile(FileCollection):
         Reads the headers for all files and yields CFFile objects.
         """
         # seek to the correct position
+        require_file_range(self.header.cbCabinet, self.header.coffFiles, 0, "CAB file headers")
         if cab.tell() != self.header.coffFiles + offset:
             cab.seek(self.header.coffFiles + offset)
             dbg("cabfile has nonstandard format: seek to header.coffFiles was required")
@@ -393,6 +415,8 @@ class CABFile(FileCollection):
                 fileobj.continued = True
                 fileobj.continues = True
 
+            if not 0 <= fileobj.folderid < len(self.folders):
+                raise SyntaxError(f"CAB entry {path!r} references missing folder {fileobj.folderid}")
             fileobj.folder = self.folders[fileobj.folderid]
 
             # decode file timestamp
@@ -467,8 +491,8 @@ class CABFolderStream(PosSavingReadOnlyFileLikeObject):
 
         returns the block data.
         """
-        if block_id >= self.blockcount:
-            raise EOFError()
+        if not 0 <= block_id < self.blockcount:
+            raise EOFError(f"CAB data block {block_id} is outside the folder")
 
         while block_id >= len(self.blockoffsets):
             # We do not yet know where the block starts. Seek forwards.
@@ -515,12 +539,8 @@ class CABFolderStream(PosSavingReadOnlyFileLikeObject):
         # before self.pos).
         discard = self.pos - self.streamindex[blockid]
 
-        while size > 0:
-            try:
-                block_data = self.read_block_data(blockid)
-            except EOFError:
-                return
-
+        while size > 0 and blockid < self.blockcount:
+            block_data = self.read_block_data(blockid)
             blockid += 1
 
             if discard != 0:

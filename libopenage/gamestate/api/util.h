@@ -14,6 +14,12 @@ class View;
 
 namespace openage::gamestate::api {
 
+/** Return whether the first direct parent exists and matches the requested type. */
+bool has_primary_parent(const nyan::Object &obj, const std::string &parent);
+
+/** Return the first direct parent or report a missing parent with the object's name. */
+std::string require_primary_parent(const nyan::Object &obj);
+
 /** Read resource amounts stored as either nyan integer or float values. */
 int64_t get_nyan_int_or_float(const nyan::Object &obj, const char *member);
 /** Read population usage without allocating a runtime entity or consuming an ID. */

@@ -265,6 +265,9 @@ std::shared_ptr<TerrainChunk> TerrainFactory::add_chunk_with_tiles(
 	const coord::tile_delta offset,
 	const std::vector<nyan::fqon_t> &tile_fqons,
 	const std::vector<uint8_t> &tile_elevations) {
+	ENSURE(size[0] > 0 and size[1] > 0 and size[0] <= MAX_CHUNK_WIDTH and size[1] <= MAX_CHUNK_HEIGHT,
+	       "Invalid terrain chunk size " << size);
+
 	// Ensure test_terrains list is populated so we can fall back when a tile
 	// FQON is missing or doesn't resolve to a terrain. Mirrors add_chunk().
 	if (test_terrains.empty()) {

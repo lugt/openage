@@ -347,6 +347,9 @@ class ImportTree:
                           searching for an alias.
         :type namespace: tuple[str, ...]
         """
+        if not fqon or not all(fqon):
+            raise ValueError("FQON must contain non-empty components")
+
         if namespace:
             current_node = self.root
 

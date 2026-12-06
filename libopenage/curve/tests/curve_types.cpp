@@ -19,6 +19,22 @@
 namespace openage::curve::tests {
 
 void curve_types() {
+	{
+		KeyframeContainer<int> keys{7};
+		TESTTHROWS(keys.erase(time::TIME_MIN));
+		TESTTHROWS(keys.erase(KeyframeContainer<int>::elem_ptr{0}));
+		TESTTHROWS(keys.erase(keys.size()));
+		TESTTHROWS(keys.erase_after(keys.size() + 1));
+		TESTTHROWS(keys.insert_before(time::TIME_MIN, 10));
+		TESTTHROWS(keys.insert_after(time::TIME_MIN, 10));
+		TESTEQUALS(keys.size(), 1);
+		TESTEQUALS(keys.get(0).val(), 7);
+
+		keys.insert_overwrite(time::TIME_MIN, 11);
+		TESTEQUALS(keys.size(), 1);
+		TESTEQUALS(keys.get(0).val(), 11);
+	}
+
 	// Check the base container type
 	{
 		auto loop = std::make_shared<event::EventLoop>();
@@ -430,6 +446,9 @@ void curve_types() {
 		original.set_insert(0, 0);
 		original.set_insert_jump(2, 20, 40);
 		original.set_insert(4, 60);
+		TESTTHROWS(original.set_last(time::TIME_MIN, 10));
+		TESTTHROWS(original.set_insert_jump(time::TIME_MIN, 10, 20));
+		TESTTHROWS(original.set_last_jump(time::TIME_MIN, 10, 20));
 		const auto &frames = original.get_container();
 
 		Segmented<int> restored{loop, 1};

@@ -12,6 +12,8 @@ module;
 #include "coord/tile.h"
 #include "cvar/cvar.h"
 #include "event/event_loop.h"
+#include "gamestate/api/scenario.h"
+#include "gamestate/api/util.h"
 #include "gamestate/component/api/build.h"
 #include "gamestate/component/api/gather.h"
 #include "gamestate/component/api/live.h"
@@ -33,6 +35,7 @@ module;
 #include "gamestate/simulation.h"
 #include "gamestate/system/move.h"
 #include "gamestate/terrain_factory.h"
+#include "gamestate/terrain_chunk.h"
 #include "pathfinding/navigation_service.h"
 #include "pathfinding/work_approach.h"
 #include "renderer/stages/world/render_entity.h"
@@ -47,6 +50,27 @@ export module openage.gamestate.movement_tests;
 import nyan;
 
 export namespace openage::gamestate::tests {
+
+void nyan_input_bounds() {
+	const auto db = nyan::Database::create();
+	db->load("input.nyan", [](const std::string &name) {
+		return std::make_shared<nyan::File>(
+			name, "!version 0.2.0\n\nRoot():\n    pass\n\nChild(Root):\n    pass\n");
+	});
+	auto view = db->new_view();
+	auto root = view->get_object("input.Root");
+	auto child = view->get_object("input.Child");
+	TESTEQUALS(api::APIScenario::is_scenario(root), false);
+	TESTTHROWS(api::require_primary_parent(root));
+	TESTEQUALS(api::has_primary_parent(child, "input.Root"), true);
+	TESTEQUALS(api::require_primary_parent(child), "input.Root");
+
+	TerrainChunk chunk{util::Vector2s{2, 2}, coord::tile_delta{0, 0}, std::vector<TerrainTile>(4)};
+	TESTEQUALS(&chunk.get_tile(coord::tile{1, 1}), &chunk.get_tile(3));
+	TESTTHROWS(chunk.get_tile(coord::tile{2, 0}));
+	TESTTHROWS(chunk.get_tile(coord::tile{-1, 1}));
+	TESTTHROWS((TerrainChunk{util::Vector2s{2, 2}, coord::tile_delta{0, 0}, std::vector<TerrainTile>(3)}));
+}
 
 /** Dynamic obstacles must permit detours, resumed orders and explicit cancellation. */
 void movement_replanning() {

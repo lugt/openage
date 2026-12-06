@@ -6,6 +6,7 @@ Provides ByteQueue, a high-performance queue for bytes objects.
 
 from bisect import bisect
 from collections import deque
+from operator import index
 from typing import Generator
 
 
@@ -55,7 +56,34 @@ class ByteQueue:
     def popleft(self, size: int) -> bytes:
         """
         Returns the requested amount of bytes from the buffer.
+
+        A read of zero bytes leaves even an empty queue untouched.
+        Sizes outside the available range raise ValueError before consuming data.
+
+        >>> queue = ByteQueue()
+        >>> queue.popleft(0)
+        b''
+        >>> queue.append(b'ab')
+        >>> queue.append(b'cd')
+        >>> queue.popleft(-1)
+        Traceback (most recent call last):
+        ...
+        ValueError: ByteQueue cannot pop a negative number of bytes
+        >>> queue.popleft(5)
+        Traceback (most recent call last):
+        ...
+        ValueError: ByteQueue does not contain enough bytes
+        >>> queue.popleft(3)
+        b'abc'
+        >>> queue.popleft(1)
+        b'd'
+        >>> len(queue)
+        0
         """
+        size = index(size)
+        if size < 0:
+            raise ValueError("ByteQueue cannot pop a negative number of bytes")
+
         if size > self.size:
             raise ValueError("ByteQueue does not contain enough bytes")
 
@@ -117,9 +145,29 @@ class ByteBuffer:
 
     def discardleft(self, keep: int) -> None:
         """
-        discards data at the beginning of the buffer.
-        keeps at least the 'keep' most recent bytes.
+        Discards data at the beginning of the buffer.
+        Keeps at least the `keep` most recent bytes and rejects negative counts.
+
+        >>> buffer = ByteBuffer()
+        >>> buffer.append(b'abcd')
+        >>> buffer.discardleft(-1)
+        Traceback (most recent call last):
+        ...
+        ValueError: ByteBuffer cannot keep a negative number of bytes
+        >>> buffer.discardleft(5)
+        >>> buffer[:]
+        b'abcd'
+        >>> buffer.discardleft(1)
+        >>> buffer[3:]
+        b'd'
+        >>> buffer.discardleft(0)
+        >>> buffer[4:]
+        b''
         """
+        keep = index(keep)
+        if keep < 0:
+            raise ValueError("ByteBuffer cannot keep a negative number of bytes")
+
         discardamount = len(self) - keep
         if discardamount <= self.discardedbytes:
             return
@@ -201,7 +249,7 @@ class ByteBuffer:
 
         idx = bisect(self.index, start)
         buf = self.bufs[idx]
-        assert buf is not None
+        assert buf is not None, f"Live slice [{start}, {end}) starts in discarded block {idx}"
 
         # cut off superfluous parts at the left of the first buffer.
         # the negative index is intentional.
@@ -216,7 +264,7 @@ class ByteBuffer:
             # get next buffer
             idx += 1
             buf = self.bufs[idx]
-            assert buf is not None
+            assert buf is not None, f"Live slice [{start}, {end}) crosses discarded block {idx}"
 
         # cut of superfluous parts at the right of the last buffer.
         buf = buf[:remaining]

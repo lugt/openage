@@ -14,6 +14,17 @@ import nyan;
 
 namespace openage::gamestate::api {
 
+bool has_primary_parent(const nyan::Object &obj, const std::string &parent) {
+	const auto &parents = obj.get_parents();
+	return not parents.empty() and parents.front() == parent;
+}
+
+std::string require_primary_parent(const nyan::Object &obj) {
+	const auto &parents = obj.get_parents();
+	ENSURE(not parents.empty(), "Nyan object " << obj.get_name() << " has no direct parent");
+	return parents.front();
+}
+
 int64_t get_nyan_int_or_float(const nyan::Object &obj, const char *member) {
 	const auto &holder = obj.get_value(member);
 	if (const auto *flt = dynamic_cast<const nyan::Float *>(holder.get_ptr().get())) {

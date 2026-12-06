@@ -154,6 +154,8 @@ class GenieStructure:
         this is used to fill the python classes with data from the binary input.
         """
         target_class = cls if cls else type(self)
+        if not 0 <= offset <= len(raw):
+            raise SyntaxError(f"{target_class.__name__}: invalid DAT offset {offset:#x}")
 
         # Members are returned at the end
         generated_value_members = []
@@ -308,6 +310,8 @@ class GenieStructure:
         # object member OR number.  it's name or count is specified
         # at the subdata member definition by length.
         list_len = var_type.get_length(self)
+        if list_len < 0:
+            raise SyntaxError(f"{var_name}: invalid DAT record count {list_len} at {offset:#x}")
 
         # prepare result storage lists
         if isinstance(var_type, SubdataMember):
@@ -327,6 +331,11 @@ class GenieStructure:
         offset_to = var_type.offset_to
         if offset_to:
             offset_lookup = getattr(self, offset_to[0])
+            if len(offset_lookup) < list_len:
+                raise SyntaxError(
+                    f"{var_name}: DAT offset table {offset_to[0]!r} has {len(offset_lookup)} "
+                    f"entries for {list_len} records at {offset:#x}"
+                )
         else:
             offset_lookup = None
 
@@ -335,7 +344,7 @@ class GenieStructure:
             sub_members = []
 
             # if datfile offset == 0, entry has to be skipped.
-            if offset_to and offset_lookup:
+            if offset_to and offset_lookup is not None:
                 if not offset_to[1](offset_lookup[i]):
                     continue
                 # TODO: don't read sequentially, use the lookup as
@@ -496,6 +505,12 @@ class GenieStructure:
 
         # read that stuff!!11
         struct_format = "< %d%s" % (data_count, symbol)
+        field_size = struct.calcsize(struct_format)
+        if field_size > len(raw) - offset:
+            raise SyntaxError(
+                f"{var_name}: DAT field at {offset:#x} needs {field_size} bytes, "
+                f"but only {len(raw) - offset} remain"
+            )
 
         if export != SKIP:
             result = struct.unpack_from(struct_format, raw, offset)
@@ -725,7 +740,7 @@ class GenieStructure:
             setattr(self, var_name, result)
 
         # increase the current file position by the size we just read
-        offset += struct.calcsize(struct_format)
+        offset += field_size
 
         return offset, generated_value_members, stop_reading_members
 

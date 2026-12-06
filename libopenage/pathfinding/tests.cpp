@@ -126,6 +126,42 @@ void grid_from_sectors() {
 	Grid grid{0, util::Vector2s{3, 2}, std::move(sectors)};
 	TESTEQUALS(grid.get_sector_size(), 5);
 	TESTEQUALS(grid.get_sectors().size(), 6);
+	TESTEQUALS(grid.get_sector(2, 1)->get_id(), 5);
+	TESTTHROWS(grid.get_sector(3, 0));
+	TESTTHROWS(grid.get_sector(0, 2));
+}
+
+void field_bounds() {
+	auto costs = std::make_shared<CostField>(2);
+	IntegrationField integration{2};
+	FlowField flow{2};
+
+	costs->set_cost(1, 1, COST_IMPASSABLE, time::TIME_MAX);
+	TESTEQUALS(costs->get_cost(1, 1), COST_IMPASSABLE);
+	TESTTHROWS(costs->get_cost(2, 0));
+	TESTTHROWS(costs->get_cost(0, 2));
+	TESTTHROWS(costs->get_cost(coord::tile_delta{-1, 1}));
+	TESTTHROWS(costs->set_cost(2, 0, COST_IMPASSABLE, time::TIME_ZERO));
+	TESTTHROWS(costs->set_cost(coord::tile_delta{-1, 1}, COST_IMPASSABLE, time::TIME_ZERO));
+	TESTTHROWS(costs->set_cost(4, COST_IMPASSABLE, time::TIME_ZERO));
+	TESTEQUALS(costs->get_cost(0, 1), COST_MIN);
+	TESTEQUALS(costs->is_dirty(time::TIME_ZERO), false);
+
+	TESTTHROWS(integration.get_cell(2, 0));
+	TESTTHROWS(integration.get_cell(0, 2));
+	TESTTHROWS(integration.get_cell(coord::tile_delta{-1, 1}));
+	TESTTHROWS(integration.integrate_cost(costs, coord::tile_delta{2, 0}));
+	TESTTHROWS(integration.integrate_cost(costs, coord::tile_delta{0, 2}));
+	TESTTHROWS(integration.integrate_cost(costs, coord::tile_delta{-1, 1}));
+	TESTTHROWS(integration.integrate_los(costs, coord::tile_delta{-1, 1}));
+	TESTEQUALS(integration.get_cell(0, 1).cost, INTEGRATED_COST_UNREACHABLE);
+	integration.integrate_cost(costs, coord::tile_delta{1, 1});
+	TESTEQUALS(integration.get_cell(1, 1).cost, INTEGRATED_COST_START);
+
+	TESTEQUALS(flow.get_cell(1, 1), FLOW_INIT);
+	TESTTHROWS(flow.get_cell(2, 0));
+	TESTTHROWS(flow.get_cell(0, 2));
+	TESTTHROWS(flow.get_cell(coord::tile_delta{-1, 1}));
 }
 
 

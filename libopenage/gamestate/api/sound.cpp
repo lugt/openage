@@ -12,8 +12,7 @@ import nyan;
 namespace openage::gamestate::api {
 
 bool APISound::is_sound(const nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.util.sound.Sound";
+	return has_primary_parent(obj, "engine.util.sound.Sound");
 }
 
 const std::string APISound::get_sound_path(const nyan::Object &sound) {

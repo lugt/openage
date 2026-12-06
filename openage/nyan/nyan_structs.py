@@ -256,13 +256,15 @@ class NyanObject:
         Set a new value for the fqon.
         """
         if isinstance(new_fqon, str):
-            self._fqon = tuple(new_fqon.split("."))
+            new_fqon = tuple(new_fqon.split("."))
 
-        elif isinstance(new_fqon, tuple):
-            self._fqon = new_fqon
-
-        else:
+        if not isinstance(new_fqon, tuple) or not all(isinstance(part, str) for part in new_fqon):
             raise TypeError(f"{self}: Fqon must be a tuple(str) not {type(new_fqon)}")
+
+        if not new_fqon or not all(new_fqon):
+            raise ValueError(f"{self.name}: FQON must contain non-empty components")
+
+        self._fqon = new_fqon
 
         # Recursively set fqon for nested objects
         for nested_object in self._nested_objects:
@@ -784,10 +786,13 @@ class NyanMemberType:
         Check if the member type and element types are compatiable.
         """
         if self.is_composite():
-            # if the member type is a composite, then the element types need
-            # to be initialized
-            if not self._element_types:
-                raise TypeError(f"{self!r}: element types are required for composite types")
+            expected = 2 if self._member_type is MemberType.DICT else 1
+            if len(self._element_types) != expected:
+                raise TypeError(
+                    f"{self._member_type}: expected {expected} element types, got {len(self._element_types)}"
+                )
+            if not all(isinstance(elem_type, NyanMemberType) for elem_type in self._element_types):
+                raise TypeError(f"{self._member_type}: all element types must be NyanMemberType")
 
             if self.is_complex():
                 # element types of complex types cannot be complex
@@ -1008,7 +1013,7 @@ class NyanMember:
             raise TypeError(f"{self!r}: 'name' must be a string")
 
         # self.name must conform to nyan grammar rules
-        if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", self.name[0]):
+        if not self.name or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", self.name[0]):
             raise SyntaxError(f"{self!r}: 'name' is not well-formed")
 
         if (self.is_initialized() and not self.is_inherited()) or (self.is_inherited() and self.has_value()):

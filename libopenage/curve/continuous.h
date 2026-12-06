@@ -45,6 +45,7 @@ public:
 
 template <typename T>
 void Continuous<T>::set_last(const time::time_t &at, const T &value) {
+	ENSURE(at != time::TIME_MIN, "Cannot truncate a curve at the default keyframe");
 	auto hint = this->container.last(at, this->last_element);
 
 	// erase all same-time entries

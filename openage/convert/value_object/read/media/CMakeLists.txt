@@ -6,6 +6,7 @@ add_py_modules(
 	langcodes.py
 	pefile.py
 	peresource.py
+	tests.py
 )
 
 add_cython_modules(

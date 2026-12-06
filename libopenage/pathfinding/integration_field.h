@@ -175,6 +175,8 @@ public:
 	void reset_dynamic_flags();
 
 private:
+	size_t cell_index(size_t x, size_t y) const;
+
 	/**
 	 * Update a neighbor cell during the cost integration process.
 	 *

@@ -34,16 +34,17 @@ namespace openage::renderer::resources::parser {
  * @return Struct containing the attribute data.
  */
 blending_mask parse_mask(const std::vector<std::string> &args) {
+	require_arguments(args, 4);
 	blending_mask mask;
 
-	auto dir = 0;
-	if (args[0].starts_with("0b")) {
+	unsigned long dir;
+	if (args[1].starts_with("0b")) {
 		// discard prefix because std::stoul doesn't understand binary prefixes
-		std::string strip = args[0].substr(2, args[2].size() - 1);
-		dir = std::stoul(strip, nullptr, 2);
+		std::string strip = args[1].substr(2);
+		dir = parse_unsigned(strip, 2);
 	}
 	else {
-		dir = std::stoul(args[0]);
+		dir = parse_unsigned(args[1]);
 	}
 
 	if (dir > 255) [[unlikely]] {
@@ -52,8 +53,8 @@ blending_mask parse_mask(const std::vector<std::string> &args) {
 	}
 
 	mask.directions = dir;
-	mask.texture_id = std::stoul(args[1]);
-	mask.subtex_id = std::stoul(args[2]);
+	mask.texture_id = parse_unsigned(args[2]);
+	mask.subtex_id = parse_unsigned(args[3]);
 
 	return mask;
 }

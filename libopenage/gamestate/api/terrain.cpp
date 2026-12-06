@@ -6,7 +6,9 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "error/error.h"
 #include "gamestate/api/util.h"
+#include "pathfinding/definitions.h"
 
 import nyan;
 
@@ -31,6 +33,10 @@ const std::unordered_map<nyan::fqon_t, int> APITerrain::get_path_costs(const nya
 	for (const auto &pair : path_costs) {
 		auto key = std::dynamic_pointer_cast<nyan::ObjectValue>(pair.first.get_ptr());
 		auto value = std::dynamic_pointer_cast<nyan::Int>(pair.second.get_ptr());
+		ENSURE(key and value, "Expected a path type and integer cost in " << terrain.get_name() << ".path_costs");
+		ENSURE(value->get() >= path::COST_MIN and value->get() <= path::COST_IMPASSABLE,
+		       "Terrain " << terrain.get_name() << " has invalid path cost " << value->get()
+		                  << " for " << key->get_name());
 
 		result.emplace(key->get_name(), value->get());
 	}

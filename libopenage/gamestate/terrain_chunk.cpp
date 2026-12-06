@@ -16,6 +16,8 @@ TerrainChunk::TerrainChunk(const util::Vector2s size,
 		                     << this->size[0] << "x" << this->size[1] << " > "
 		                     << MAX_CHUNK_WIDTH << "x" << MAX_CHUNK_HEIGHT);
 	}
+	ENSURE(this->tiles.size() == this->size[0] * this->size[1],
+	       "Terrain chunk tile count " << this->tiles.size() << " does not match size " << this->size);
 }
 
 void TerrainChunk::set_render_entity(const std::shared_ptr<renderer::terrain::RenderEntity> &entity) {
@@ -39,7 +41,11 @@ const TerrainTile &TerrainChunk::get_tile(size_t idx) const {
 }
 
 const TerrainTile &TerrainChunk::get_tile(const coord::tile &pos) const {
-	return this->tiles.at(pos.ne + pos.se * this->size[0]);
+	ENSURE(pos.ne >= 0 and pos.se >= 0
+	           and static_cast<size_t>(pos.ne) < this->size[0]
+	           and static_cast<size_t>(pos.se) < this->size[1],
+	       "Tile (" << pos.ne << ", " << pos.se << ") is out of bounds for chunk " << this->size);
+	return this->get_tile(pos.ne + pos.se * this->size[0]);
 }
 
 void TerrainChunk::render_update(const time::time_t &time, std::span<const float> corner_heights,

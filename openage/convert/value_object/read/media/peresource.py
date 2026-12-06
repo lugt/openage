@@ -10,6 +10,7 @@ import typing
 from collections import defaultdict
 
 from .....util.filelike.stream import StreamFragment
+from .....util.files import read_guaranteed, require_file_range
 from .....util.struct import NamedStruct
 from .langcodes import LANGCODES_AOC
 
@@ -139,7 +140,7 @@ class StringLiteral(NamedStruct):
         In addition to the static data, reads the string.
         """
         result = cls.read(fileobj)
-        result.value = fileobj.read(result.length * 2).decode("utf-16-le")
+        result.value = read_guaranteed(fileobj, result.length * 2).decode("utf-16-le")
         return result
 
 
@@ -154,13 +155,16 @@ class PEResources:
         self.data, self.datava = pefile.open_section(".rsrc")
 
         # self.data is at position 0 (i.e. it points at the root directory).
-        self.rootdir = self.read_directory()
+        try:
+            self.rootdir = self.read_directory()
+        except RecursionError as exc:
+            raise SyntaxError("PE resource directory nesting is too deep") from exc
         self.strings = self.read_strings()
 
     def __getitem__(self, key):
         return self.rootdir[key]
 
-    def read_directory(self) -> dict[int | str, typing.Any]:
+    def read_directory(self, parents: frozenset[int] = frozenset()) -> dict[int | str, typing.Any]:
         """
         reads the directory that's currently pointed at by self.data.
 
@@ -169,12 +173,24 @@ class PEResources:
         returns a ResourceDirectory object with both subdirs and leaves filled
         in.
         """
+        directory_offset = self.data.tell()
+        if directory_offset in parents:
+            raise SyntaxError(f"Cycle in PE resource directory at {directory_offset:#x}")
+        parents = parents | {directory_offset}
+        section_size = self.data.get_size()
+        require_file_range(section_size, directory_offset, ResourceDirectory.size(), "PE resource directory")
         directory = ResourceDirectory.read(self.data)
 
         result: dict[int | str, typing.Any] = {}
 
         # read directory entries
         entry_count = directory.named_entry_count + directory.id_entry_count
+        require_file_range(
+            section_size,
+            self.data.tell(),
+            entry_count * ResourceDirectoryEntry.size(),
+            "PE resource directory entries",
+        )
         for idx in range(entry_count):
             entry = ResourceDirectoryEntry.read(self.data)
 
@@ -190,11 +206,14 @@ class PEResources:
             # read the entry name string, if needed
             if entry.name_is_str:
                 data_pos = self.data.tell()
-                self.data.seek(entry.name - (1 << 31))
+                name_offset = entry.name - (1 << 31)
+                require_file_range(section_size, name_offset, StringLiteral.size(), "PE resource name")
+                self.data.seek(name_offset)
                 entry.name = StringLiteral.readall(self.data).value
                 self.data.seek(data_pos)
 
-            assert isinstance(entry.name, (int, str))
+            if not isinstance(entry.name, (int, str)) or entry.name in result:
+                raise SyntaxError(f"Invalid or duplicate PE resource name {entry.name!r}")
 
             # read the struct pointed at by entry.data
             entry.is_subdir = bool(entry.data & (1 << 31))
@@ -202,12 +221,14 @@ class PEResources:
             if entry.is_subdir:
                 # recursively descend
                 self.data.seek(entry.data - (1 << 31))
-                result[entry.name] = self.read_directory()
+                result[entry.name] = self.read_directory(parents)
             else:
                 # read leaf metadata
+                require_file_range(section_size, entry.data, ResourceLeaf.size(), "PE resource leaf")
                 self.data.seek(entry.data)
                 leaf = ResourceLeaf.read(self.data)
                 leaf.data_ptr -= self.datava
+                require_file_range(section_size, leaf.data_ptr, leaf.data_size, "PE resource payload")
                 leaf.fileobj = self.data
                 result[entry.name] = leaf
             self.data.seek(data_pos)
@@ -226,13 +247,20 @@ class PEResources:
         except KeyError:
             return result
 
+        if not isinstance(string_dir, dict):
+            raise SyntaxError("PE string resource must contain a directory")
+
         # strings are grouped in tables of 16 each.
         for table_id, table_dir in string_dir.items():
+            if not isinstance(table_id, int) or table_id < 1 or not isinstance(table_dir, dict):
+                raise SyntaxError(f"Invalid PE string table {table_id!r}")
             # counting from 1. great idea, Microsoft.
             base_string_id = (table_id - 1) * STRINGTABLE_SIZE
 
             # each table has leafs for one or more languages
             for lang_id, string_table in table_dir.items():
+                if lang_id not in LANGCODES_AOC or not isinstance(string_table, ResourceLeaf):
+                    raise SyntaxError(f"Invalid PE string resource language or table for {lang_id!r}")
                 langcode = LANGCODES_AOC[lang_id]
                 string_table_resource = string_table.open()
                 for idx in range(STRINGTABLE_SIZE):

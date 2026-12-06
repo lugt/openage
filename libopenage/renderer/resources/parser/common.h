@@ -33,6 +33,22 @@ struct TextureData {
  * Subparsers for arguments.
  */
 
+/** Require at least count tokens, including the attribute keyword. */
+void require_arguments(const std::vector<std::string> &args, size_t count);
+
+/** Split a keyword argument and require both a name and a value. */
+std::vector<std::string> parse_keyword_argument(const std::string &arg);
+
+/** Parse one complete integer token. */
+size_t parse_unsigned(const std::string &arg, int base = 10);
+int parse_signed(const std::string &arg);
+
+/** Parse one complete, finite floating-point token. */
+float parse_float(const std::string &arg);
+
+/** Return the non-empty path inside a pair of double quotes. */
+std::string parse_quoted_path(const std::string &arg);
+
 /**
  * Parse the file version attribute.
  *

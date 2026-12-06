@@ -4,6 +4,10 @@ This document describes the field types used in the flow field pathfinding syste
 
 Most of the descriptions are based on the [*Crowd Pathfinding and Steering Using Flow Field Tiles*](http://www.gameaipro.com/GameAIPro/GameAIPro_Chapter23_Crowd_Pathfinding_and_Steering_Using_Flow_Field_Tiles.pdf) article by Elijah Emerson.
 
+Field coordinates are local and zero-based, with each axis strictly below the field side length.
+Coordinate lookups, cost updates, and single-cell integration targets reject out-of-range coordinates before flattening them into a row-major index.
+Sector coordinates follow the same rule using the grid width and height.
+
 ## Cost Field
 
 A cost field is a square grid of cells that record the cost of movement on the location

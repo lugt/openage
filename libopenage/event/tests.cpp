@@ -594,4 +594,45 @@ void eventtrigger() {
 	}
 }
 
+void repeat_time_bounds() {
+	class RepeatTestHandler : public EventTypeTestClass {
+	public:
+		explicit RepeatTestHandler(time::time_t next_time) :
+			EventTypeTestClass("repeat_bounds", trigger_type::REPEAT),
+			next_time{next_time} {}
+
+		time::time_t predict_invoke_time(const std::shared_ptr<EventEntity> &,
+		                                 const std::shared_ptr<State> &,
+		                                 const time::time_t &) override {
+			switch (this->predictions++) {
+			case 0:
+				return time::time_t{1};
+			case 1:
+				return this->next_time;
+			default:
+				return time::TIME_MIN;
+			}
+		}
+
+	private:
+		time::time_t next_time;
+		size_t predictions{0};
+	};
+
+	for (auto next_time : {time::time_t{0}, time::time_t{1}, time::time_t{2}, time::TIME_MIN}) {
+		auto loop = std::make_shared<EventLoop>();
+		auto state = std::make_shared<TestState>(loop);
+		loop->create_event(std::make_shared<RepeatTestHandler>(next_time), state->objectA, state, 1);
+
+		if (next_time == time::TIME_MIN or next_time > 1) {
+			loop->reach_time(2, state);
+			TESTEQUALS(state->trace.size(), next_time == time::TIME_MIN ? 1 : 2);
+		}
+		else {
+			TESTTHROWS(loop->reach_time(2, state));
+			TESTEQUALS(state->trace.size(), 1);
+		}
+	}
+}
+
 } // namespace openage::event::tests

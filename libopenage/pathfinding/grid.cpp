@@ -53,7 +53,10 @@ size_t Grid::get_sector_size() const {
 }
 
 const std::shared_ptr<Sector> &Grid::get_sector(size_t x, size_t y) {
-	return this->sectors.at(x + y * this->size[0]);
+	ENSURE(x < this->size[0] and y < this->size[1],
+	       "Sector (" << x << ", " << y << ") is out of bounds for grid "
+	                  << this->id << " of size " << this->size[0] << "x" << this->size[1]);
+	return this->get_sector(x + y * this->size[0]);
 }
 
 const std::shared_ptr<Sector> &Grid::get_sector(sector_id_t id) const {

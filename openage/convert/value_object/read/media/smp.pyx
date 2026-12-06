@@ -433,6 +433,8 @@ cdef class SMPLayer:
         first_cmd_offset = self.cmd_offsets[rowid]
         cdef boundary_def bounds = self.boundaries[rowid]
         cdef size_t pixel_count = self.info.size[0]
+        if <size_t>(bounds.left + bounds.right) > pixel_count:
+            raise ValueError(f"Sprite row {rowid} has outline wider than {pixel_count} pixels")
 
         # preallocate memory
         row_data.reserve(pixel_count)
@@ -477,7 +479,8 @@ cdef class SMPLayer:
         return row_data
 
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    SMPLayerVariant variant,
                                    const uint8_t[::1] &data_raw,
@@ -663,7 +666,7 @@ cdef class SMPLayer:
         return repr(self.info)
 
 
-@cython.boundscheck(False)
+@cython.boundscheck(True)
 @cython.wraparound(False)
 cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
                                          numpy.ndarray[numpy.uint8_t, ndim=2, mode="c"] palette):
@@ -675,7 +678,7 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
     """
 
     cdef size_t height = image_matrix.size()
-    cdef size_t width = image_matrix[0].size()
+    cdef size_t width = image_matrix[0].size() if height else 0
 
     cdef numpy.ndarray[numpy.uint8_t, ndim=3, mode="c"] array_data = \
         numpy.zeros((height, width, 4), dtype=numpy.uint8)
@@ -703,6 +706,8 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
     for y in range(height):
 
         current_row = image_matrix[y]
+        if current_row.size() != width:
+            raise ValueError(f"Inconsistent sprite row width at row {y}")
 
         for x in range(width):
             px = current_row[x]
@@ -772,7 +777,7 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
 
     return array_data
 
-@cython.boundscheck(False)
+@cython.boundscheck(True)
 @cython.wraparound(False)
 cdef numpy.ndarray determine_damage_matrix(vector[vector[pixel]] &image_matrix):
     """
@@ -782,7 +787,7 @@ cdef numpy.ndarray determine_damage_matrix(vector[vector[pixel]] &image_matrix):
     """
 
     cdef size_t height = image_matrix.size()
-    cdef size_t width = image_matrix[0].size()
+    cdef size_t width = image_matrix[0].size() if height else 0
 
     cdef numpy.ndarray[numpy.uint8_t, ndim=3, mode="c"] array_data = \
         numpy.zeros((height, width, 4), dtype=numpy.uint8)
@@ -801,6 +806,8 @@ cdef numpy.ndarray determine_damage_matrix(vector[vector[pixel]] &image_matrix):
     for y in range(height):
 
         current_row = image_matrix[y]
+        if current_row.size() != width:
+            raise ValueError(f"Inconsistent sprite row width at row {y}")
 
         for x in range(width):
             px = current_row[x]

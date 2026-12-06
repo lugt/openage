@@ -9,6 +9,7 @@
 
 #include "datastructure/constexpr_map.h"
 #include "gamestate/api/definitions.h"
+#include "gamestate/api/util.h"
 
 import nyan;
 
@@ -16,8 +17,7 @@ import nyan;
 namespace openage::gamestate::api {
 
 bool APIPatch::is_patch(const nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.util.patch.Patch";
+	return has_primary_parent(obj, "engine.util.patch.Patch");
 }
 
 bool APIPatch::check_property(const nyan::Object &patch,

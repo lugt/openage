@@ -10,9 +10,11 @@ http://en.wikibooks.org/wiki/X86_Disassembly/Windows_Executable_Files
 
 from __future__ import annotations
 
+import os
 import typing
 
 from .....util.filelike.stream import StreamFragment
+from .....util.files import require_file_range
 from .....util.struct import NamedStruct
 
 if typing.TYPE_CHECKING:
@@ -133,7 +135,7 @@ class PEDataDirectory(NamedStruct):
     endianness = "<"
 
     rva: typing.Any = "I"
-    size: typing.Any = "I"
+    directory_size: typing.Any = "I"
 
 
 class PESection(NamedStruct):
@@ -162,12 +164,17 @@ class PEFile:
     """
 
     def __init__(self, fileobj: FileLikeObject):
+        fileobj.seek(0, os.SEEK_END)
+        file_size = fileobj.tell()
+        fileobj.seek(0)
+
         # read DOS header
         doshdr = PEDOSHeader.read(fileobj)
         if doshdr.signature != b"MZ":
             raise SyntaxError("not a PE file")
 
         # read COFF header
+        require_file_range(file_size, doshdr.coffheaderpos, PECOFFHeader.size(), "PE COFF header")
         fileobj.seek(doshdr.coffheaderpos)
         coffhdr = PECOFFHeader.read(fileobj)
 
@@ -177,6 +184,13 @@ class PEFile:
         if coffhdr.opt_header_size != 224:
             raise SyntaxError("unknown optional header size")
 
+        optional_start = fileobj.tell()
+        section_headers = optional_start + coffhdr.opt_header_size
+        require_file_range(file_size, optional_start, coffhdr.opt_header_size, "PE optional header")
+        require_file_range(
+            file_size, section_headers, coffhdr.number_of_sections * PESection.size(), "PE section headers"
+        )
+
         # read optional header
         opthdr = PEOptionalHeader.read(fileobj)
 
@@ -184,11 +198,18 @@ class PEFile:
             raise SyntaxError("Not an x86{_64} file")
 
         # read data directories
+        require_file_range(
+            section_headers,
+            fileobj.tell(),
+            opthdr.data_directory_count * PEDataDirectory.size(),
+            "PE data directories",
+        )
         opthdr.data_directories = []
         for _ in range(opthdr.data_directory_count):
             opthdr.data_directories.append(PEDataDirectory.read(fileobj))
 
         # read section headers
+        fileobj.seek(section_headers)
         sections: dict[str, PESection] = {}
 
         for _ in range(coffhdr.number_of_sections):
@@ -198,6 +219,11 @@ class PEFile:
             if not section.name.startswith("."):
                 raise SyntaxError("Invalid section name: " + section.name)
 
+            if section.name in sections:
+                raise SyntaxError(f"Duplicate PE section {section.name!r}")
+            require_file_range(
+                file_size, section.file_offset, section.size_on_disk, f"PE section {section.name!r}"
+            )
             sections[section.name] = section
 
         # store all read header info
@@ -221,9 +247,8 @@ class PEFile:
 
         section = self.sections[section_name]
 
-        return StreamFragment(
-            self.fileobj, section.file_offset, section.virtual_size
-        ), section.virtual_address
+        size = min(section.virtual_size or section.size_on_disk, section.size_on_disk)
+        return StreamFragment(self.fileobj, section.file_offset, size), section.virtual_address
 
     def resources(self) -> PEResources:
         """

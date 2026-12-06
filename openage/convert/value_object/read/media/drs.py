@@ -9,10 +9,12 @@ extension, and a file number.
 
 from __future__ import annotations
 
+import os
 import typing
 
 from .....log import dbg, spam
 from .....util.filelike.stream import StreamFragment
+from .....util.files import require_file_range
 from .....util.fslike.filecollection import FileCollection, FileEntry
 from .....util.strings import decode_until_null
 from .....util.struct import NamedStruct
@@ -115,6 +117,9 @@ class DRS(FileCollection):
 
         # queried from the outside
         self.fileobj = fileobj
+        fileobj.seek(0, os.SEEK_END)
+        self.file_size = fileobj.tell()
+        fileobj.seek(0)
 
         # read header
         if game_version.edition.game_id == "SWGB":
@@ -137,6 +142,9 @@ class DRS(FileCollection):
         dbg(header)
 
         # read table info
+        require_file_range(
+            self.file_size, fileobj.tell(), header.table_count * DRSTableInfo.size(), "DRS table headers"
+        )
         self.tables: list[DRSTableInfo] = []
         for _ in range(header.table_count):
             table_header = DRSTableInfo.read(fileobj)
@@ -150,7 +158,11 @@ class DRS(FileCollection):
             dbg(table_header)
             self.tables.append(table_header)
 
+        filenames: set[str] = set()
         for filename, offset, size in self.read_tables():
+            if filename in filenames:
+                raise SyntaxError(f"Duplicate DRS entry {filename!r}")
+            filenames.add(filename)
             file_entry = DRSEntry(self.fileobj, offset, size)
 
             self.add_fileentry([filename], file_entry)
@@ -162,12 +174,21 @@ class DRS(FileCollection):
         """
         # read file tables
         for header in self.tables:
+            require_file_range(
+                self.file_size,
+                header.file_info_offset,
+                header.file_count * DRSFileInfo.size(),
+                "DRS file table",
+            )
             self.fileobj.seek(header.file_info_offset)
 
             for _ in range(header.file_count):
                 fileinfo = DRSFileInfo.read(self.fileobj)
 
                 file_name = str(fileinfo.file_id) + "." + header.file_extension
+                require_file_range(
+                    self.file_size, fileinfo.file_data_offset, fileinfo.file_size, f"DRS entry {file_name!r}"
+                )
                 spam("%s: %s", file_name, fileinfo)
 
                 yield file_name, fileinfo.file_data_offset, fileinfo.file_size

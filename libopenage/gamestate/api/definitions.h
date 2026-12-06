@@ -27,7 +27,7 @@ namespace openage::gamestate::api {
  * Maps internal ability types to nyan API values.
  *
  * Keep in sync with ability_t (api/types.h). entity_factory.cpp:166-211 looks
- * up the parent class of every nyan ability via ability_obj.get_parents()[0]
+ * up the first direct parent class of every nyan ability
  * and matches the FQON against this table's values. An entry missing here
  * means the nyan ability loads as a no-op (silently dropped).
  */

@@ -5,6 +5,8 @@ The graphics subsystem is implemented in two levels. The first level is an abstr
 
 ## Level 1 Renderer
 
+Asset metadata parsers check required arguments and keyword assignments before reading positional fields.
+
 [More about the level 1 renderer](level1.md)
 
 First things first, we might want to support multiple APIs. For now just OpenGL, but maybe Vulkan or some others.  We want to abstract over these, but this can't unfortunately be done at the level of graphics primitives like textures, buffers, etc. Well, it can, but it introduces unnecessary complexity and possible overhead. That is because the next-gen (Vulkan, Metal, DX12) APIs are vastly different from the old ones - most importantly, they're bindless, so something like a Vulkan context (GL notion) doesn't even make sense. We therefore choose to abstract on the higher level of things-to-draw.

@@ -37,15 +37,16 @@ namespace openage::renderer::resources::parser {
  * @return Struct containing the attribute data.
  */
 BlendtableData parse_blendtable(const std::vector<std::string> &args) {
+	require_arguments(args, 3);
 	// TODO: Splitting at the space char assumes that the path string contains no
 	// space. While the space char is not allowed because of nyan naming requirements,
 	// it should result in an error if wrongly used here.
 	BlendtableData blendtable;
 
-	blendtable.table_id = std::stoul(args[1]);
+	blendtable.table_id = parse_unsigned(args[1]);
 
 	// Call substr() to get rid of the quotes
-	blendtable.path = args[2].substr(1, args[2].size() - 2);
+	blendtable.path = parse_quoted_path(args[2]);
 
 	return blendtable;
 }
@@ -59,9 +60,10 @@ BlendtableData parse_blendtable(const std::vector<std::string> &args) {
  * @return Struct containing the attribute data.
  */
 TerrainLayerData parse_terrain_layer(const std::vector<std::string> &args) {
+	require_arguments(args, 2);
 	TerrainLayerData layer;
 
-	layer.layer_id = std::stoul(args[1]);
+	layer.layer_id = parse_unsigned(args[1]);
 
 	// Optional arguments
 	auto keywordfuncs = std::unordered_map<std::string, std::function<void(const std::vector<std::string> &)>>{
@@ -74,17 +76,17 @@ TerrainLayerData parse_terrain_layer(const std::vector<std::string> &args) {
 			}
 		}),
 		std::make_pair("position", [&](const std::vector<std::string> &keywordargs) {
-			layer.position = std::stoul(keywordargs[1]);
+			layer.position = parse_unsigned(keywordargs[1]);
 		}),
 		std::make_pair("time_per_frame", [&](const std::vector<std::string> &keywordargs) {
-			layer.time_per_frame = std::stof(keywordargs[1]);
+			layer.time_per_frame = parse_float(keywordargs[1]);
 		}),
 		std::make_pair("replay_delay", [&](const std::vector<std::string> &keywordargs) {
-			layer.replay_delay = std::stof(keywordargs[1]);
+			layer.replay_delay = parse_float(keywordargs[1]);
 		})};
 
 	for (size_t i = 2; i < args.size(); ++i) {
-		std::vector<std::string> keywordargs{util::split(args[i], '=')};
+		auto keywordargs = parse_keyword_argument(args[i]);
 
 		// TODO: Avoid double lookup with keywordfuncs.find(args[0])
 		if (not keywordfuncs.contains(keywordargs[0])) [[unlikely]] {
@@ -108,23 +110,24 @@ TerrainLayerData parse_terrain_layer(const std::vector<std::string> &args) {
  * @return Struct containing the attribute data.
  */
 TerrainFrameData parse_terrain_frame(const std::vector<std::string> &args) {
+	require_arguments(args, 5);
 	TerrainFrameData frame;
 
-	frame.index = std::stoul(args[1]);
-	frame.layer_id = std::stoul(args[2]);
-	frame.texture_id = std::stoul(args[3]);
-	frame.subtex_id = std::stoul(args[4]);
+	frame.index = parse_unsigned(args[1]);
+	frame.layer_id = parse_unsigned(args[2]);
+	frame.texture_id = parse_unsigned(args[3]);
+	frame.subtex_id = parse_unsigned(args[4]);
 
 	auto keywordfuncs = std::unordered_map<std::string, std::function<void(const std::vector<std::string> &)>>{
 		std::make_pair("priority", [&](const std::vector<std::string> &keywordargs) {
-			frame.priority = std::stoul(keywordargs[1]);
+			frame.priority = parse_unsigned(keywordargs[1]);
 		}),
 		std::make_pair("blend_mode", [&](const std::vector<std::string> &keywordargs) {
-			frame.blend_mode = std::stoul(keywordargs[1]);
+			frame.blend_mode = parse_unsigned(keywordargs[1]);
 		})};
 
-	for (size_t i = 4; i < args.size() - 1; ++i) {
-		std::vector<std::string> keywordargs{util::split(args[i], '=')};
+	for (size_t i = 5; i < args.size(); ++i) {
+		auto keywordargs = parse_keyword_argument(args[i]);
 
 		// TODO: Avoid double lookup with keywordfuncs.find(args[0])
 		if (not keywordfuncs.contains(keywordargs[0])) [[unlikely]] {
@@ -244,20 +247,17 @@ TerrainInfo parse_terrain_file(const util::Path &path,
 		std::vector<std::shared_ptr<TerrainFrameInfo>> frame_infos;
 		for (auto frame : frames[layer.layer_id]) {
 			if (frame.index > frame_infos.size()) {
-				// set empty frames if an index is missing
-				for (size_t i = frame_infos.size() - 1; i < frame.index; ++i) {
-					frame_infos.push_back(nullptr);
-				}
+				frame_infos.resize(frame.index);
 			}
+			auto texture = texture_id_map.find(frame.texture_id);
+			ENSURE(texture != texture_id_map.end(),
+			       "Unknown texture ID " << frame.texture_id << " in " << path);
 			frame_infos.push_back(std::make_shared<TerrainFrameInfo>(
-				texture_id_map[frame.texture_id],
+				texture->second,
 				frame.subtex_id));
 		}
 		if (frame_infos.size() < largest_frame_idx) {
-			// insert empty frames at the end if an indices are missing
-			for (size_t i = frame_infos.size() - 1; i < largest_frame_idx; ++i) {
-				frame_infos.push_back(nullptr);
-			}
+			frame_infos.resize(largest_frame_idx);
 		}
 		layer_infos.emplace_back(frame_infos,
 		                         layer.mode,

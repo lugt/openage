@@ -75,6 +75,9 @@ how to interpret them.
 * **Output**: Use the parser to store a low-level representation of the data in
 memory.
 
+DRS, CAB and PE readers check archive and section ranges before opening file-backed fragments.
+Sprite decoders check byte and palette indices and validate row and block dimensions before indexing decoded pixels.
+
 It should be noted that graphics/sound files are only registered during the Reader
 stage and not parsed or output. The reason for this is that these files usually
 do not require further in-memory processing and can be directly exported to
@@ -84,6 +87,8 @@ on-demand, i.e. if the export is requested during the Processor stage. This
 allows us to skip unused media which results in a faster overall conversion time.
 
 ### Game Data
+
+The DAT reader checks record counts, offset-table lengths and available bytes before consuming fields, including skipped fields.
 
 Game data for the Genie Engine is stored in the `.dat` file format. The `.dat` file
 format contains only attribute values with no additional hints about their data type.
@@ -178,6 +183,8 @@ and -- together will the media export requests -- are organized into modpacks wh
 are passed to the exporter.
 
 ## Exporter
+
+Texture metadata export requires the image filename and atlas dimensions before writing a `.texture` file.
 
 The exporter saves files contained in a modpack to the file system. nyan files
 are stored as plaintext files, while media export requests are handled by parsing

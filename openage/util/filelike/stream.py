@@ -26,9 +26,12 @@ class PythonStream(PosSavingReadOnlyFileLikeObject):
             raise ValueError("wrappee must be seekable")
 
         self.wrapped = wrappee
+        self.pos = wrappee.tell()
 
     def read(self, size: int = -1) -> bytes:
-        return self.wrapped.read(size)
+        data = self.wrapped.read(size)
+        self.pos += len(data)
+        return data
 
     def seek(self, offset: int, whence=os.SEEK_SET) -> None:
         self.pos = self.seek_helper(offset, whence)
@@ -160,8 +163,8 @@ class StreamFragment(PosSavingReadOnlyFileLikeObject):
         self.start = start
         self.size = size
 
-        if size < 0:
-            raise ValueError("size must be positive")
+        if start < 0 or size < 0:
+            raise ValueError("Stream fragment start and size must be non-negative")
 
     def read(self, size: int = -1) -> bytes:
         if size < 0:

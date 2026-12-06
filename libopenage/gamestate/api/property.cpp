@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <unordered_set>
+#include "gamestate/api/util.h"
 
 import nyan;
 
@@ -13,8 +14,7 @@ import nyan;
 namespace openage::gamestate::api {
 
 bool APIAbilityProperty::is_property(const nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.ability.property.Property";
+	return has_primary_parent(obj, "engine.ability.property.Property");
 }
 
 const std::vector<nyan::Object> APIAbilityProperty::get_animations(const nyan::Object &property) {

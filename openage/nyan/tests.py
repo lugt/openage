@@ -5,7 +5,28 @@ Tests for the nyan structures of the converter.
 
 from openage.testing.testing import assert_raises, assert_value, result
 
-from .nyan_structs import MemberOperator, NyanMember, NyanMemberType
+from .nyan_structs import MemberOperator, NyanMember, NyanMemberType, NyanObject
+
+
+def fqon_bounds() -> None:
+    """Reject empty qualified names before traversal and preserve nested paths."""
+    child = NyanObject("Child")
+    parent = NyanObject("Parent")
+    parent.add_nested_object(child)
+    parent.set_fqon("example.Parent")
+    assert_value(child.get_fqon(), ("example", "Parent", "Child"))
+    with assert_raises(SyntaxError):
+        NyanMember("", NyanMemberType("int"))
+    int_type = NyanMemberType("int")
+    with assert_raises(TypeError):
+        NyanMemberType("dict", (int_type,))
+    with assert_raises(TypeError):
+        NyanMemberType("set", (int_type, int_type))
+    assert_value(NyanMemberType("dict", (int_type, int_type)).get_element_types(), (int_type, int_type))
+    for fqon in ((), "", "example..Parent"):
+        with assert_raises(ValueError):
+            parent.set_fqon(fqon)
+    assert_value(child.get_fqon(), ("example", "Parent", "Child"))
 
 
 def number_typing():

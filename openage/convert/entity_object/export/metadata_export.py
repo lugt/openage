@@ -261,10 +261,28 @@ class TextureMetadataExport(MetadataExport):
     def dump(self) -> str:
         """
         Creates a human-readable string that can be written to a file.
-        """
-        texture_file = TextureMetadata(self.targetdir, self.filename)
+        The image filename and atlas size must be known before serialization.
 
-        assert self.imagefile is not None and self.size is not None
+        >>> export = TextureMetadataExport("graphics", "unit.texture")
+        >>> export.dump()
+        Traceback (most recent call last):
+        ...
+        RuntimeError: Cannot export unit.texture without an image filename
+        >>> export.add_imagefile("unit.png")
+        >>> export.dump()
+        Traceback (most recent call last):
+        ...
+        RuntimeError: Cannot export unit.texture without an atlas size
+        >>> export.update(None, {"unit.png": {"size": (1, 1), "subtex_metadata": []}})
+        >>> 'imagefile "unit.png"' in export.dump()
+        True
+        """
+        if self.imagefile is None:
+            raise RuntimeError(f"Cannot export {self.filename} without an image filename")
+        if self.size is None:
+            raise RuntimeError(f"Cannot export {self.filename} without an atlas size")
+
+        texture_file = TextureMetadata(self.targetdir, self.filename)
         texture_file.set_imagefile(self.imagefile)
         texture_file.set_size(self.size[0], self.size[1])
         texture_file.set_pxformat(self.pxformat, self.cbits)

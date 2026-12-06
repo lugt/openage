@@ -543,7 +543,7 @@ cdef class SLDLayer:
         self.previous_offset = (0, 0)
         self.previous_layer = NULL
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
     @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    const uint8_t[::1] &data_raw,
@@ -600,7 +600,8 @@ cdef class SLDLayer:
 
         return
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef vector[pixel] decompress_block(self,
                                         const uint8_t[::1] &data_raw,
                                         Py_ssize_t block_offset):
@@ -659,7 +660,8 @@ cdef class SLDLayerBC1(SLDLayer):
     def __init__(self, frame_header, layer_header):
         super().__init__(frame_header, layer_header)
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef inline vector[pixel] decompress_block(self,
                                                const uint8_t[::1] &data_raw,
                                                Py_ssize_t block_offset):
@@ -775,7 +777,8 @@ cdef class SLDLayerBC4(SLDLayer):
     def __init__(self, frame_header, layer_header):
         super().__init__(frame_header, layer_header)
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef inline vector[pixel] decompress_block(self,
                                                const uint8_t[::1] &data_raw,
                                                Py_ssize_t block_offset):
@@ -967,7 +970,7 @@ cdef inline short get_block_index(
     return block_idx2
 
 
-@cython.boundscheck(False)
+@cython.boundscheck(True)
 @cython.wraparound(False)
 cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &block_matrix,
                                          Py_ssize_t width,
@@ -990,6 +993,8 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &block_matrix,
 
     for block_idx in range(block_matrix.size()):
         current_block = block_matrix[block_idx]
+        if current_block.size() != 16:
+            raise ValueError(f"Invalid SLD block size at index {block_idx}")
 
         block_x = 0
         block_y = 0
@@ -1015,7 +1020,7 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &block_matrix,
     return array_data
 
 
-@cython.boundscheck(False)
+@cython.boundscheck(True)
 @cython.wraparound(False)
 cdef numpy.ndarray determine_greyscale_matrix(vector[vector[pixel]] &block_matrix,
                                               Py_ssize_t width,
@@ -1038,6 +1043,8 @@ cdef numpy.ndarray determine_greyscale_matrix(vector[vector[pixel]] &block_matri
 
     for block_idx in range(block_matrix.size()):
         current_block = block_matrix[block_idx]
+        if current_block.size() != 16:
+            raise ValueError(f"Invalid SLD block size at index {block_idx}")
 
         block_x = 0
         block_y = 0

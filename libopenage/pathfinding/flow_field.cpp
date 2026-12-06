@@ -31,11 +31,13 @@ size_t FlowField::get_size() const {
 }
 
 flow_t FlowField::get_cell(const coord::tile_delta &pos) const {
-	return this->cells.at(pos.ne + pos.se * this->size);
+	return this->get_cell(pos.ne, pos.se);
 }
 
 flow_t FlowField::get_cell(size_t x, size_t y) const {
-	return this->cells.at(x + y * this->size);
+	ENSURE(x < this->size and y < this->size,
+	       "Flow field cell (" << x << ", " << y << ") is out of bounds for size " << this->size);
+	return this->get_cell(x + y * this->size);
 }
 
 flow_t FlowField::get_cell(size_t idx) const {

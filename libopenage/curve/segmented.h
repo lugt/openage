@@ -51,6 +51,7 @@ public:
 
 template <typename T>
 void Segmented<T>::set_insert_jump(const time::time_t &at, const T &leftval, const T &rightval) {
+	ENSURE(at != time::TIME_MIN, "Cannot insert a jump at the default keyframe");
 	auto hint = this->container.insert_overwrite(at, leftval, this->last_element, true);
 	this->container.insert_after(at, rightval, hint);
 	this->changes(at);
@@ -59,6 +60,7 @@ void Segmented<T>::set_insert_jump(const time::time_t &at, const T &leftval, con
 
 template <typename T>
 void Segmented<T>::set_last_jump(const time::time_t &at, const T &leftval, const T &rightval) {
+	ENSURE(at != time::TIME_MIN, "Cannot insert a jump at the default keyframe");
 	auto hint = this->container.last(at, this->last_element);
 
 	// erase all one same-time values

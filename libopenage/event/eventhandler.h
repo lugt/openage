@@ -175,6 +175,7 @@ public:
 	 *            calculated onwards
 	 *
 	 * If the event is obsolete, return <time_t>::min().
+	 * After a REPEAT event runs, its next execution time must be strictly later than at.
 	 *
 	 * If the time is lower than the previous time,
 	 * then dependencies may not be resolved perfectly anymore

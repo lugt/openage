@@ -49,6 +49,10 @@ An overview of the API design for the data of Age of Empires 2 is available as a
 
 ### Entity
 
+The engine checks that a first direct parent exists before classifying an object by that parent.
+Scenario terrain chunks validate dimensions and tile counts before tiles are indexed.
+The converter checks the arity of composite member types and rejects qualified names with empty components.
+
 The root object of the nyan tree. Stores no members. All API objects inherit from `Entity`.
 
 ### GameEntity

@@ -26,15 +26,21 @@ size_t IntegrationField::get_size() const {
 }
 
 const integrated_t &IntegrationField::get_cell(const coord::tile_delta &pos) const {
-	return this->cells.at(pos.ne + pos.se * this->size);
+	return this->get_cell(pos.ne, pos.se);
 }
 
 const integrated_t &IntegrationField::get_cell(size_t x, size_t y) const {
-	return this->cells.at(x + y * this->size);
+	return this->get_cell(this->cell_index(x, y));
 }
 
 const integrated_t &IntegrationField::get_cell(size_t idx) const {
 	return this->cells.at(idx);
+}
+
+size_t IntegrationField::cell_index(size_t x, size_t y) const {
+	ENSURE(x < this->size and y < this->size,
+	       "Integration field cell (" << x << ", " << y << ") is out of bounds for size " << this->size);
+	return x + y * this->size;
 }
 
 std::vector<size_t> IntegrationField::integrate_los(const std::shared_ptr<CostField> &cost_field,
@@ -45,19 +51,10 @@ std::vector<size_t> IntegrationField::integrate_los(const std::shared_ptr<CostFi
 	           << " does not match integration field size "
 	           << this->get_size() << "x" << this->get_size());
 
-	ENSURE(target.ne >= 0
-	           and target.se >= 0
-	           and target.ne < static_cast<coord::tile_t>(this->size)
-	           and target.se < static_cast<coord::tile_t>(this->size),
-	       "target cell (" << target.ne << ", " << target.se << ") "
-	                       << "is out of bounds for integration field of size "
-	                       << this->size << "x" << this->size);
+	auto target_idx = this->cell_index(target.ne, target.se);
 
 	std::vector<size_t> start_cells;
 	integrated_cost_t start_cost = INTEGRATED_COST_START;
-
-	// Target cell index
-	auto target_idx = target.ne + target.se * this->size;
 
 	this->cells[target_idx].cost = start_cost;
 	this->cells[target_idx].flags |= INTEGRATE_TARGET_MASK;
@@ -342,10 +339,8 @@ void IntegrationField::integrate_cost(const std::shared_ptr<CostField> &cost_fie
 	           << " does not match integration field size "
 	           << this->get_size() << "x" << this->get_size());
 
-	// Target cell index
-	auto target_idx = target.ne + target.se * this->size;
-
 	// Move outwards from the target cell, updating the integration field
+	auto target_idx = this->cell_index(target.ne, target.se);
 	this->cells[target_idx].cost = INTEGRATED_COST_START;
 	this->cells[target_idx].flags |= INTEGRATE_TARGET_MASK;
 	this->integrate_cost(cost_field, {target_idx});

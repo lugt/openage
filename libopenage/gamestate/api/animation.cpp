@@ -15,8 +15,7 @@ import nyan;
 namespace openage::gamestate::api {
 
 bool APIAnimation::is_animation(nyan::Object &obj) {
-	nyan::fqon_t immediate_parent = obj.get_parents()[0];
-	return immediate_parent == "engine.ability.property.Property";
+	return has_primary_parent(obj, "engine.ability.property.Property");
 }
 
 const std::string APIAnimation::get_animation_path(const nyan::Object &animation) {

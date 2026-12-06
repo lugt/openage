@@ -328,9 +328,7 @@ std::shared_ptr<Player> EntityFactory::add_player(const std::shared_ptr<openage:
 		                << player_setup << ": " << e.what()};
 	}
 	if (not api::APIPlayerSetup::is_player_setup(setup_obj)) {
-		throw Error{ERR << "add_player: " << player_setup
-		                << " is not a PlayerSetup (parent="
-		                << setup_obj.get_parents()[0] << ")"};
+		throw Error{ERR << "add_player: " << player_setup << " is not a PlayerSetup"};
 	}
 
 	// Apply civ-specific game_setup patches to the *player's* view rather
@@ -696,8 +694,8 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 			// Unrecognised abilities are not silent: log them so that
 			// nyan drifts (e.g. a converter emitting a new ability name)
 			// are visible at startup.
-			log::log(MSG(warn) << "EntityFactory: unhandled ability parent "
-			                   << ability_obj.get_parents()[0] << " on entity "
+			log::log(MSG(warn) << "EntityFactory: unhandled ability "
+			                   << ability_obj.get_name() << " on entity "
 			                   << nyan_entity);
 		}
 	}

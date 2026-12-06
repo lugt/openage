@@ -38,7 +38,7 @@ std::vector<size_t> parse_table(const std::vector<std::string> &lines) {
 	for (size_t i = 1; i < lines.size() - 1; ++i) {
 		std::vector<std::string> line_args{util::split(lines[i], ' ')};
 		for (auto arg : line_args) {
-			entries.push_back(std::stoul(arg));
+			entries.push_back(parse_unsigned(arg));
 		}
 	}
 
@@ -54,15 +54,16 @@ std::vector<size_t> parse_table(const std::vector<std::string> &lines) {
  * @return Struct containing the attribute data.
  */
 PatternData parse_pattern(const std::vector<std::string> &args) {
+	require_arguments(args, 3);
 	// TODO: Splitting at the space char assumes that the path string contains no
 	// space. While the space char is not allowed because of nyan naming requirements,
 	// it should result in an error if wrongly used here.
 	PatternData pattern;
 
-	pattern.pattern_id = std::stoul(args[1]);
+	pattern.pattern_id = parse_unsigned(args[1]);
 
 	// Call substr() to get rid of the quotes
-	pattern.path = args[2].substr(1, args[2].size() - 2);
+	pattern.path = parse_quoted_path(args[2]);
 
 	return pattern;
 }

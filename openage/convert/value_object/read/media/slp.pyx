@@ -170,6 +170,11 @@ class SLP:
         self.main_frames = list()
         self.shadow_frames = list()
 
+        if frame_count < 0:
+            raise ValueError(f"Invalid SLP frame count: {frame_count}")
+        if self.version in (b'4.0X', b'4.1X') and offset_shadow < 0:
+            raise ValueError(f"Invalid SLP shadow offset: {offset_shadow}")
+
         spam(FrameInfo.repr_header())
 
         # read all slp_frame_info structs
@@ -249,6 +254,8 @@ class FrameInfo:
     def __init__(self, qdl_table_offset, outline_table_offset,
                  palette_offset, properties, width, height,
                  hotspot_x, hotspot_y, version, frame_type):
+        if width < 0 or height < 0:
+            raise ValueError(f"Invalid SLP frame dimensions: {width}x{height}")
 
         # offset of command table
         self.qdl_table_offset = qdl_table_offset
@@ -376,6 +383,8 @@ cdef class SLPFrame:
         first_cmd_offset = self.cmd_offsets[rowid]
         cdef boundary_def bounds = self.boundaries[rowid]
         cdef size_t pixel_count = self.info.size[0]
+        if <size_t>(bounds.left + bounds.right) > pixel_count:
+            raise ValueError(f"Sprite row {rowid} has outline wider than {pixel_count} pixels")
 
         # preallocate memory
         row_data.reserve(pixel_count)
@@ -418,7 +427,8 @@ cdef class SLPFrame:
 
         return row_data
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    const uint8_t[::1] &data_raw,
                                    vector[pixel] &row_data,
@@ -468,7 +478,8 @@ cdef class SLPMainFrameAoC(SLPFrame):
     def __init__(self, frame_info, data):
         super().__init__(frame_info, data)
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    const uint8_t[::1] &data_raw,
                                    vector[pixel] &row_data,
@@ -697,7 +708,8 @@ cdef class SLPMainFrameDE(SLPFrame):
     def __init__(self, frame_info, data):
         super().__init__(frame_info, data)
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    const uint8_t[::1] &data_raw,
                                    vector[pixel] &row_data,
@@ -928,7 +940,8 @@ cdef class SLPMainFrameDE41(SLPFrame):
     def __init__(self, frame_info, data):
         super().__init__(frame_info, data)
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    const uint8_t[::1] &data_raw,
                                    vector[pixel] &row_data,
@@ -1159,7 +1172,8 @@ cdef class SLPShadowFrame(SLPFrame):
     def __init__(self, frame_info, data):
         super().__init__(frame_info, data)
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    const uint8_t[::1] &data_raw,
                                    vector[pixel] &row_data,
@@ -1381,6 +1395,8 @@ cdef class SLPFrame32:
         first_cmd_offset = self.cmd_offsets[rowid]
         cdef boundary_def bounds = self.boundaries[rowid]
         cdef size_t pixel_count = self.info.size[0]
+        if <size_t>(bounds.left + bounds.right) > pixel_count:
+            raise ValueError(f"Sprite row {rowid} has outline wider than {pixel_count} pixels")
 
         # preallocate memory
         row_data.reserve(pixel_count)
@@ -1423,7 +1439,8 @@ cdef class SLPFrame32:
 
         return row_data
 
-    @cython.boundscheck(False)
+    @cython.boundscheck(True)
+    @cython.wraparound(False)
     cdef void process_drawing_cmds(self,
                                    const uint8_t[::1] &data_raw,
                                    vector[pixel32] &row_data,
@@ -1706,7 +1723,8 @@ cdef class SLPFrame32:
         return repr(self.info)
 
 
-@cython.boundscheck(False)
+@cython.boundscheck(True)
+@cython.wraparound(False)
 cdef inline cmd_pack cmd_or_next(const uint8_t[::1] &data_raw,
                                  uint8_t cmd,
                                  uint8_t n,
@@ -1725,7 +1743,7 @@ cdef inline cmd_pack cmd_or_next(const uint8_t[::1] &data_raw,
         return cmd_pack(data_raw[pos], pos)
 
 
-@cython.boundscheck(False)
+@cython.boundscheck(True)
 @cython.wraparound(False)
 cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
                                          numpy.ndarray[numpy.uint8_t, ndim=2, mode="c"] palette):
@@ -1733,7 +1751,7 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
     converts a palette index image matrix to an rgba matrix.
     """
     cdef size_t height = image_matrix.size()
-    cdef size_t width = image_matrix[0].size()
+    cdef size_t width = image_matrix[0].size() if height else 0
 
     cdef numpy.ndarray[numpy.uint8_t, ndim=3, mode="c"] array_data = \
         numpy.zeros((height, width, 4), dtype=numpy.uint8)
@@ -1755,6 +1773,8 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
 
     for y in range(height):
         current_row = image_matrix[y]
+        if current_row.size() != width:
+            raise ValueError(f"Inconsistent sprite row width at row {y}")
 
         for x in range(width):
             px = current_row[x]
@@ -1811,14 +1831,14 @@ cdef numpy.ndarray determine_rgba_matrix(vector[vector[pixel]] &image_matrix,
     return array_data
 
 
-@cython.boundscheck(False)
+@cython.boundscheck(True)
 @cython.wraparound(False)
 cdef numpy.ndarray determine_rgba_matrix32(vector[vector[pixel32]] &image_matrix):
     """
     converts a 32-Bit SLP image matrix to an rgba matrix.
     """
     cdef size_t height = image_matrix.size()
-    cdef size_t width = image_matrix[0].size()
+    cdef size_t width = image_matrix[0].size() if height else 0
 
     cdef numpy.ndarray[numpy.uint8_t, ndim=3, mode="c"] array_data = \
         numpy.zeros((height, width, 4), dtype=numpy.uint8)
@@ -1838,6 +1858,8 @@ cdef numpy.ndarray determine_rgba_matrix32(vector[vector[pixel32]] &image_matrix
 
     for y in range(height):
         current_row = image_matrix[y]
+        if current_row.size() != width:
+            raise ValueError(f"Inconsistent sprite row width at row {y}")
 
         for x in range(width):
             px = current_row[x]

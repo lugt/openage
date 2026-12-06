@@ -18,18 +18,29 @@ def read_guaranteed(fileobj: FileLikeObject, size: int) -> bytes:
     As regular fileobj.read(size), but raises EOFError if fewer bytes
     than requested are returned.
     """
+    if size < 0:
+        raise ValueError(f"Exact read size must be non-negative, got {size}")
+
     remaining = size
     result = []
 
     while remaining:
         data = fileobj.read(remaining)
         if not data:
-            raise EOFError()
+            raise EOFError(f"Read {size - remaining} of {size} requested bytes")
 
         remaining -= len(data)
         result.append(data)
 
     return b"".join(result)
+
+
+def require_file_range(file_size: int, offset: int, size: int, description: str) -> None:
+    """Reject a byte range outside a file or section of known size."""
+    if offset < 0 or size < 0 or offset > file_size or size > file_size - offset:
+        raise SyntaxError(
+            f"{description}: offset {offset} and length {size} exceed file bounds [0, {file_size}]"
+        )
 
 
 def read_nullterminated_string(fileobj: FileLikeObject, maxlen: int = 255) -> bytes:

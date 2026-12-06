@@ -23,11 +23,11 @@ size_t CostField::get_size() const {
 }
 
 cost_t CostField::get_cost(const coord::tile_delta &pos) const {
-	return this->cells.at(pos.ne + pos.se * this->size);
+	return this->get_cost(pos.ne, pos.se);
 }
 
 cost_t CostField::get_cost(size_t x, size_t y) const {
-	return this->cells.at(x + y * this->size);
+	return this->get_cost(this->cell_index(x, y));
 }
 
 cost_t CostField::get_cost(size_t idx) const {
@@ -35,11 +35,24 @@ cost_t CostField::get_cost(size_t idx) const {
 }
 
 void CostField::set_cost(const coord::tile_delta &pos, cost_t cost, const time::time_t &valid_until) {
-	this->set_cost(pos.ne + pos.se * this->size, cost, valid_until);
+	this->set_cost(pos.ne, pos.se, cost, valid_until);
 }
 
 void CostField::set_cost(size_t x, size_t y, cost_t cost, const time::time_t &valid_until) {
-	this->set_cost(x + y * this->size, cost, valid_until);
+	this->set_cost(this->cell_index(x, y), cost, valid_until);
+}
+
+void CostField::set_cost(size_t idx, cost_t cost, const time::time_t &valid_until) {
+	ENSURE(idx < this->cells.size(), "Cost field index " << idx << " is out of bounds");
+
+	this->cells[idx] = cost;
+	this->valid_until = valid_until;
+}
+
+size_t CostField::cell_index(size_t x, size_t y) const {
+	ENSURE(x < this->size and y < this->size,
+	       "Cost field cell (" << x << ", " << y << ") is out of bounds for size " << this->size);
+	return x + y * this->size;
 }
 
 const std::vector<cost_t> &CostField::get_costs() const {

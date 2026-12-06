@@ -65,6 +65,11 @@ efficiently access and insert keyframes as well as sorting them by time. For the
 type, the [simulation time type](/doc/code/time.md) from the `openage::time` namespace is
 used.
 
+Every curve has one default keyframe at `time::TIME_MIN`, which can be read and replaced with `set_replace`.
+Erasing it, inserting a separate keyframe or jump at that time, and calling `set_last` at that time raise an error.
+For continuous curves, `set_insert` is equivalent to `set_replace`.
+Equal timestamps remain valid for curve operations that support multiple keyframes at ordinary times.
+
 It should be noted that curves are not useful in every situation as keyframe insertion,
 interpolation, and searching keyframes based on time create significant overhead. Curves
 should be used for variables or members where
