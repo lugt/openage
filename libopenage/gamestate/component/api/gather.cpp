@@ -12,6 +12,23 @@ component_t Gather::get_type() const {
 	return component_t::GATHER;
 }
 
+GatherCargo Gather::get_cargo() const {
+	std::lock_guard lock{this->cargo_mutex};
+	return this->cargo;
+}
+
+void Gather::set_cargo(GatherCargo cargo) {
+	std::lock_guard lock{this->cargo_mutex};
+	this->cargo = std::move(cargo);
+}
+
+void Gather::cancel_order() {
+	++this->order;
+	this->target_spot_id = 0;
+	this->target_resource.clear();
+	this->last_spot_pos.reset();
+}
+
 void Gather::add_ability(const nyan::Object &ability) {
 	for (const auto &value : ability.get_set("Gather.targets")) {
 		auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(value.get_ptr());

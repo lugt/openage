@@ -591,7 +591,7 @@ public:
 			++trader->construction_order;
 			++trader->transport_order;
 			if (auto gather = trader->try_get_component_as<component::Gather>(detail::component_t::GATHER)) {
-				++gather->order;
+				gather->cancel_order();
 			}
 			if (auto attack = trader->try_get_component_as<component::Attack>(detail::component_t::ATTACK)) {
 				attack->stop_attack();
@@ -920,7 +920,7 @@ public:
 				entity->building_site = 0;
 			}
 			if (auto gather = entity->try_get_component_as<component::Gather>(detail::component_t::GATHER)) {
-				++gather->order;
+				gather->cancel_order();
 			}
 			if (auto attack = entity->try_get_component_as<component::Attack>(detail::component_t::ATTACK)) {
 				attack->stop_attack();
@@ -1245,6 +1245,13 @@ void market_trade_tribute_and_resign(const std::string &save_path) {
 	if (saved_queue.size() != 2) {
 		TESTFAILMSG("Could not queue two villagers: " << state->action_feedback(0));
 	}
+	const auto pose = trainer->try_get_component_as<component::Position>(component::component_t::POSITION);
+	const auto origin = pose->get_positions().get(at);
+	const auto destination = origin + coord::phys3_delta{0.125, 0, 0};
+	pose->set_position(at, origin);
+	pose->set_position(at + time::time_t{4}, destination);
+	pose->set_angle(at + time::time_t{2}, coord::phys_angle_t{90});
+	const auto saved_at = at;
 	const auto saved_food = p0->get_resource(RES_FOOD);
 	const auto saved_prices = state->get_market_state();
 	const auto saved_tributes = state->get_tribute_ledger().history.size();
@@ -1281,6 +1288,11 @@ void market_trade_tribute_and_resign(const std::string &save_path) {
 	const auto resumed = std::ranges::find_if(restored, [&](const auto &entry) { return economy->busy(entry.first); });
 	TESTEQUALS(resumed != restored.end(), true);
 	const auto resumed_actor = resumed->first;
+	const auto resumed_pose = resumed->second->try_get_component_as<component::Position>(component::component_t::POSITION);
+	for (const auto offset : {time::time_t{0}, time::time_t::from_raw_value(1), time::time_t{2}, time::time_t{4}}) {
+		TESTEQUALS(resumed_pose->get_positions().get(at + offset), pose->get_positions().get(saved_at + offset));
+		TESTEQUALS(resumed_pose->get_angles().get(at + offset), pose->get_angles().get(saved_at + offset));
+	}
 	const auto resumed_queue = economy->queue_snapshot(resumed_actor, at);
 	TESTEQUALS(resumed_queue.size(), size_t{2});
 	TESTEQUALS(resumed_queue.front().progress, saved_queue.front().progress);

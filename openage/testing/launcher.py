@@ -19,6 +19,27 @@ from unittest.mock import patch
 from .testing import TestError, assert_raises, assert_value
 
 
+def dump_save_outside_build() -> None:
+    """Resolve the built package independently of the save file's directory."""
+    from ..config import BUILD_BIN_DIR
+
+    executable = Path(BUILD_BIN_DIR) / ("run.exe" if os.name == "nt" else "run")
+    sample = b"OPENAGE_SAVE_V1|1|1|1|0|0|0\n"
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "OPENAGE_BUILD_DIR")}
+    with TemporaryDirectory() as path:
+        (Path(path) / "quicksave.oasave").write_bytes(sample)
+        result = subprocess.run(
+            [str(executable), "dump-save", "quicksave.oasave"],
+            cwd=path,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+    if result.returncode != 0:
+        raise TestError(result.stderr.decode("utf-8", errors="replace"))
+    assert_value(result.stdout, sample)
+
+
 def standard_game_maps() -> None:
     """Check seeded repeatability, balanced starts and Mission Pack round-tripping."""
     from ..scenario import random_map

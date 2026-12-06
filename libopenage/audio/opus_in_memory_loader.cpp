@@ -7,6 +7,7 @@
 
 #include "error.h"
 #include "opus_loading.h"
+#include "../error/error.h"
 #include "../log/log.h"
 
 
@@ -24,10 +25,19 @@ pcm_data_t OpusInMemoryLoader::get_resource() {
 	opus_file_t op_file = open_opus_file(this->path);
 
 	auto op_channels = op_channel_count(op_file.handle.get(), -1);
+	if (op_channels != 1 and op_channels != 2) {
+		throw audio::Error{
+			ERR << "Unsupported opus channel count " << op_channels
+			    << " in " << this->path};
+	}
+
 	auto pcm_length = op_pcm_total(op_file.handle.get(), -1);
 	// the stream is not seekable
 	if (pcm_length < 0) {
 		throw audio::Error{ERR << "Opus file is not seekable"};
+	}
+	if (pcm_length == 0) {
+		return {};
 	}
 
 	// calculate pcm buffer size depending on the number of channels
@@ -37,14 +47,18 @@ pcm_data_t OpusInMemoryLoader::get_resource() {
 	pcm_data_t buffer(length, 0);
 
 	// read data from opus file
-	int position = 0;
-	while (true) {
+	size_t position = 0;
+	while (position < length) {
 		int samples_read = op_read(
 			op_file.handle.get(),
-			&buffer.front() + position,
-			length-position, nullptr
+			buffer.data() + position,
+			static_cast<int>(length - position),
+			nullptr
 		);
 
+		if (samples_read == OP_HOLE) {
+			continue;
+		}
 		if (samples_read < 0) {
 			throw audio::Error{
 				ERR << "Failed to read from opus file: errorcode=" << samples_read
@@ -54,15 +68,17 @@ pcm_data_t OpusInMemoryLoader::get_resource() {
 			break;
 		}
 
-		position += samples_read * op_channels;
+		position += static_cast<size_t>(samples_read) * static_cast<size_t>(op_channels);
 	}
+
+	ENSURE(position <= length, "OpusInMemoryLoader: decoded samples exceeded buffer length");
 
 	// convert from mono to stereo
 	if (op_channels == 1) {
-		for (int i = pcm_length-1; i >= 0; i--) {
+		for (size_t i = static_cast<size_t>(pcm_length); i-- > 0;) {
 			auto value = buffer[i];
-			buffer[i*2+1] = value;
-			buffer[i*2] = value;
+			buffer[i * 2 + 1] = value;
+			buffer[i * 2] = value;
 		}
 	}
 

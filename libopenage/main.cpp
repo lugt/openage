@@ -64,12 +64,14 @@ int run_game(const main_arguments &args) {
 	// run the presenter on the main thread without any "is_initialized"
 	// guard, because initialize_runtime() has either succeeded (and
 	// runtime_initialized=true) or thrown (no partial state to drive).
-	engine.initialize_runtime();
-	if (not args.ai_config.empty()) {
-		engine.configure_ai(args.ai_config);
-	}
+	engine.configure_replay(args.play_replay, args.record_replay, args.takeover_at,
+	                        args.replay_player, args.takeover_ai_config);
+	engine.initialize_runtime(args.ai_config, args.load_save, args.save_player);
 
 	engine.loop();
+	if (not args.replay_save.empty()) {
+		engine.export_replay_save(args.replay_save);
+	}
 
 	return 0;
 }

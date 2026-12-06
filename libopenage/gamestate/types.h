@@ -24,6 +24,9 @@ using player_id_t = uint64_t;
 struct ScoreLedger {
 	int64_t destroyed_value = 0;
 	int64_t research_value = 0;
+	int64_t units_killed = 0;
+	int64_t units_lost = 0;
+	int64_t killed_hp = 0;
 	bool operator==(const ScoreLedger &) const = default;
 };
 
@@ -139,6 +142,9 @@ struct PlayerEconomy {
 	int64_t stone = 0;
 	int64_t population = 0;
 	int64_t population_capacity = 0;
+	int64_t military_units = 0;
+	int64_t total_hp = 0;
+	int64_t building_value = 0;
 
 	bool operator==(const PlayerEconomy &) const = default;
 };

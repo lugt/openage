@@ -26,6 +26,36 @@ GameEntity::GameEntity(entity_id_t id) :
 	render_entity{nullptr} {
 }
 
+GameEntity::ResourceSpot::ResourceSpot(nyan::fqon_t definition,
+                                       nyan::fqon_t resource,
+                                       int64_t remaining,
+                                       bool requires_hunting,
+                                       bool requires_felling,
+                                       int64_t gatherer_limit) :
+	definition{std::move(definition)},
+	resource{std::move(resource)},
+	remaining{remaining},
+	requires_hunting{requires_hunting},
+	requires_felling{requires_felling},
+	gatherer_limit{gatherer_limit} {}
+
+GameEntity::ResourceSpot::ResourceSpot(const ResourceSpot &other) :
+	ResourceSpot{other.definition, other.resource, other.remaining.load(),
+	             other.requires_hunting, other.requires_felling, other.gatherer_limit} {
+	this->felled = other.felled;
+}
+
+GameEntity::ResourceSpot &GameEntity::ResourceSpot::operator=(const ResourceSpot &other) {
+	this->definition = other.definition;
+	this->resource = other.resource;
+	this->remaining = other.remaining.load();
+	this->requires_hunting = other.requires_hunting;
+	this->requires_felling = other.requires_felling;
+	this->felled = other.felled;
+	this->gatherer_limit = other.gatherer_limit;
+	return *this;
+}
+
 nyan::fqon_t GameEntity::get_path_type() {
 	const auto move = this->try_get_component_as<component::Move>(component::component_t::MOVE);
 	if (not move) {

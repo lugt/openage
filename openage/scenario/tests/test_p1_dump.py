@@ -23,7 +23,6 @@ pipeline MUST honour even when no extraction exists yet:
 """
 from __future__ import annotations
 
-import copy
 import json
 import pathlib
 
@@ -34,7 +33,6 @@ from openage.scenario.dumps import (
     DumpValidationError,
     load_scenario_dump,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures

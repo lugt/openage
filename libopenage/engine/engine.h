@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <thread>
@@ -111,6 +112,11 @@ public:
 	void loop();
 	/** Enable explicitly configured computer players before starting worker threads. */
 	void configure_ai(const std::string &json);
+	/** Save the final state reached by a headless replay. */
+	void export_replay_save(const std::string &path) const;
+	/** Select native recording or playback before initialization. */
+	void configure_replay(const std::string &input, const std::string &output,
+	                      double takeover_at, uint64_t player, const std::string &takeover_ai_config);
 
 	/**
 	 * Phase G1 explicit-runtime entry: synchronously prepare the runtime
@@ -125,7 +131,8 @@ public:
 	 * `loop()`. In openage, that is the main thread (so the FULL-mode
 	 * Presenter/Renderer thread-affinity for Qt is satisfied).
 	 */
-	void initialize_runtime();
+	void initialize_runtime(const std::string &ai_config = {},
+	                        const std::string &load_save = {}, uint64_t save_player = 0);
 
 	/**
 	 * True iff `initialize_runtime()` has run to completion and the
@@ -133,6 +140,14 @@ public:
 	 */
 	bool is_runtime_initialized() const {
 		return this->runtime_initialized;
+	}
+
+	const std::shared_ptr<gamestate::GameSimulation> &get_simulation() const {
+		return this->simulation;
+	}
+
+	const std::shared_ptr<presenter::Presenter> &get_presenter() const {
+		return this->presenter;
 	}
 
 	/**

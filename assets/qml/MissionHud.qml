@@ -16,6 +16,7 @@ Item {
 
 	Rectangle {
 		id: economyBar
+		visible: !hud.replayPlaying
 		objectName: "economyBar"
 		anchors.top: parent.top
 		anchors.left: parent.left
@@ -110,7 +111,7 @@ Item {
 		anchors.bottomMargin: root.bottomHeight + 12
 		width: Math.min(240, root.width - 24)
 		height: collapsed ? 30 : 32 + rankingRows.height
-		visible: hud.leaderboard.length > 0
+		visible: !hud.replayPlaying && hud.leaderboard.length > 0
 		color: "#d9101820"
 		border.color: accentColor
 		radius: 4
@@ -216,7 +217,7 @@ Item {
 		anchors.leftMargin: 8
 		width: 96
 		height: 32
-		visible: root.width >= hud.economyBarWidth + 420
+		visible: !hud.replayPlaying && root.width >= hud.economyBarWidth + 420
 		color: menuBtnMouse.containsMouse ? "#2c343d" : panelColor
 		border.color: accentColor
 		radius: 4
@@ -235,15 +236,41 @@ Item {
 		}
 	}
 
+	// === Current Age Banner (top-center) ===
+	Rectangle {
+		id: ageBadge
+		objectName: "ageBadge"
+		readonly property int minLeft: (menuButton.visible ? menuButton.x + menuButton.width : economyBar.x + economyBar.width) + 8
+		readonly property int maxRight: (objectivePanel.visible && objectivePanel.y < economyBar.y + economyBar.height ? objectivePanel.x : root.width) - 8
+		anchors.top: parent.top
+		anchors.topMargin: 12
+		x: Math.max(minLeft, Math.round((root.width - width) / 2))
+		width: Math.max(108, ageLabel.implicitWidth + 24)
+		height: 32
+		visible: !hud.replayPlaying && x + width <= maxRight
+		color: panelColor
+		border.color: accentColor
+		radius: 4
+		Text {
+			id: ageLabel
+			anchors.centerIn: parent
+			text: hud.currentAge
+			color: accentColor
+			font.pixelSize: 13
+			font.bold: true
+		}
+	}
+
 	// === Objective panel (top-right) ===
 	Rectangle {
 		id: objectivePanel
+		visible: !hud.replayPlaying && (hud.hasObjectives || hud.diplomacy.length > 0)
 		anchors.top: parent.top
 		anchors.right: parent.right
 		anchors.margins: 12
 		anchors.topMargin: root.width < hud.economyBarWidth + 316 ? economyBar.y + economyBar.height + 8 : 12
 		width: Math.max(0, Math.min(280, root.width - 24))
-		height: 110
+		height: hud.hasObjectives ? 110 : 42
 		color: panelColor
 		border.color: accentColor
 		radius: 4
@@ -258,6 +285,7 @@ Item {
 				height: diplomacyButton.visible ? diplomacyButton.height : objectiveTitle.implicitHeight
 				Text {
 					id: objectiveTitle
+					visible: hud.hasObjectives
 					anchors.verticalCenter: parent.verticalCenter
 					text: qsTr("Objectives")
 					color: accentColor
@@ -272,10 +300,14 @@ Item {
 					label: qsTr("Diplomacy")
 					active: hud.diplomacyOpen
 					visible: hud.diplomacy.length > 0
-					onPressed: hud.toggleDiplomacy()
+					onPressed: {
+						matchHud.statsOpen = false
+						hud.toggleDiplomacy()
+					}
 				}
 			}
 			Text {
+				visible: hud.hasObjectives
 				text: hud.missionStockpile.length > 0 ? hud.missionStockpile
 				      : hud.missionDefeatEnemyState === "COMPLETED"
 				      ? qsTr("Enemy defeated") : qsTr("Defeat the enemy forces")
@@ -288,7 +320,7 @@ Item {
 				      : qsTr("Left-click to select. Right-click to move or attack.")
 				width: parent.width
 				wrapMode: Text.WordWrap
-				visible: !hud.missionIsVictory
+				visible: hud.hasObjectives && !hud.missionIsVictory
 				color: textColor
 			}
 		}
@@ -300,7 +332,7 @@ Item {
 		property int tributeRecipient: -1
 		anchors.right: objectivePanel.right
 		anchors.top: objectivePanel.bottom
-		anchors.topMargin: 8
+		anchors.topMargin: 48
 		width: Math.max(0, Math.min(300, root.width - 24))
 		height: Math.max(0, Math.min(diplomacyRows.implicitHeight + 16,
 		                             root.height - root.bottomHeight - y - 12))
@@ -308,7 +340,7 @@ Item {
 		color: panelColor
 		border.color: accentColor
 		radius: 4
-		visible: hud.diplomacyOpen && hud.diplomacy.length > 0 && height > 0
+		visible: !hud.replayPlaying && hud.diplomacyOpen && hud.diplomacy.length > 0 && height > 0
 		readonly property rect inputBounds: visible ? Qt.rect(x, y, width, height) : Qt.rect(0, 0, 0, 0)
 		onInputBoundsChanged: hud.setDiplomacyBounds(inputBounds)
 		onVisibleChanged: {
@@ -424,7 +456,7 @@ Item {
 		color: panelColor
 		border.color: accentColor
 		radius: 4
-		visible: (hud.missionIsDefeat || hud.localPlayerResigned) && !hud.missionIsVictory && !hud.defeatBannerDismissed
+		visible: !hud.replayPlaying && (hud.missionIsDefeat || hud.localPlayerResigned) && !hud.missionIsVictory && !hud.defeatBannerDismissed
 		Column {
 			anchors.centerIn: parent
 			spacing: 14
@@ -447,7 +479,7 @@ Item {
 	Rectangle {
 		id: victoryPanel
 		objectName: "missionVictoryPanel"
-		visible: hud.missionIsVictory
+		visible: !hud.replayPlaying && hud.missionIsVictory
 		anchors.centerIn: parent
 		width: 360
 		height: 140
@@ -618,7 +650,7 @@ Item {
 		anchors.margins: 8
 		width: commerceControls.width + 16
 		height: commerceControls.height + 16
-		visible: (hud.selectedMarketVisible || hud.selectedTransportCapacity > 0) && !hud.localPlayerResigned
+		visible: !hud.replayPlaying && (hud.selectedMarketVisible || hud.selectedTransportCapacity > 0) && !hud.localPlayerResigned
 		color: panelColor
 		border.color: accentColor
 		radius: 4
@@ -684,6 +716,7 @@ Item {
 
 		Rectangle {
 			id: commands
+			visible: !hud.replayPlaying
 			property string hoveredTooltip: ""
 			Connections {
 				target: hud
@@ -695,7 +728,7 @@ Item {
 			anchors.top: parent.top
 			anchors.bottom: parent.bottom
 			anchors.margins: 4
-			width: Math.min(226, root.width * 0.28)
+			width: hud.replayPlaying ? 0 : Math.min(226, root.width * 0.28)
 			color: "#191918"
 			border.color: "#625441"
 			Flickable {
@@ -939,6 +972,23 @@ Item {
 							elide: Text.ElideRight
 						}
 
+						Text {
+							objectName: "selectedResources"
+							readonly property var card: hud.selectionCards.length === 1 ? hud.selectionCards[0] : null
+							visible: text.length > 0
+							text: !card ? ""
+							      : card.remainingResource ? qsTr("%1 remaining: %2").arg(card.remainingResource).arg(card.remainingAmount)
+							      : card.canGather ? (card.carriedAmount > 0
+							        ? qsTr("Carrying %1: %2").arg(card.carriedResource).arg(card.carriedAmount)
+							        : qsTr("Carrying: 0"))
+							      : ""
+							color: "#463326"
+							font.pixelSize: 12
+							font.bold: true
+							width: parent.width
+							elide: Text.ElideRight
+						}
+
 						Flow {
 							width: parent.width
 							spacing: 5
@@ -1060,6 +1110,7 @@ Item {
 									anchors.fill: parent
 									hoverEnabled: true
 									cursorShape: Qt.PointingHandCursor
+									enabled: !hud.replayPlaying
 									onClicked: hud.cancelQueueItem(0)
 								}
 							}
@@ -1150,6 +1201,7 @@ Item {
 										anchors.fill: parent
 										hoverEnabled: true
 										cursorShape: Qt.PointingHandCursor
+										enabled: !hud.replayPlaying
 										onClicked: hud.cancelQueueItem(queuedSlot.index + 1)
 									}
 								}
@@ -1354,6 +1406,16 @@ Item {
 		}
 	}
 
+	MatchHud {
+		id: matchHud
+		anchors.fill: parent
+		hud: root.hud
+		bottomInset: root.bottomHeight
+		liveTop: objectivePanel.visible ? objectivePanel.y + objectivePanel.height + 8
+			: root.width < economyBar.width + 144 ? economyBar.y + economyBar.height + 8 : 12
+		z: 80
+	}
+
 	// === ESC In-Game Pause Menu (Resume / Save & Load / Settings / Quit) ===
 	Rectangle {
 		id: gameMenuBackdrop
@@ -1371,14 +1433,18 @@ Item {
 			id: gameMenuPanel
 			anchors.centerIn: parent
 			width: Math.min(440, root.width - 32)
-			height: Math.min(440, root.height - 32)
+			height: Math.min(Math.max(440, gameMenuColumn.implicitHeight + 36), root.height - 32)
 			color: "#141b22"
 			border.color: accentColor
 			border.width: 2
 			radius: 6
+			clip: true
 
 			Column {
-				anchors.fill: parent
+				id: gameMenuColumn
+				anchors.left: parent.left
+				anchors.right: parent.right
+				anchors.top: parent.top
 				anchors.margins: 18
 				spacing: 12
 
@@ -1386,6 +1452,7 @@ Item {
 					width: parent.width
 					horizontalAlignment: Text.AlignHCenter
 					text: hud.menuPage === "saveload" ? qsTr("Save / Load Game")
+					      : hud.menuPage === "exportreplay" ? qsTr("Save Game Replay As")
 					      : hud.menuPage === "settings" ? qsTr("Game Settings")
 					      : hud.menuPage === "resign" ? qsTr("Resign?")
 					      : qsTr("Game Menu (Paused)")
@@ -1419,8 +1486,16 @@ Item {
 					CommandButton {
 						width: parent.width
 						height: 40
+						visible: !hud.replayPlaying
 						label: qsTr("Save / Load Game")
 						onPressed: hud.setMenuPage("saveload")
+					}
+					CommandButton {
+						width: parent.width
+						height: 40
+						visible: !hud.replayPlaying
+						label: qsTr("Save Game Replay As")
+						onPressed: hud.setMenuPage("exportreplay")
 					}
 					CommandButton {
 						width: parent.width
@@ -1431,7 +1506,7 @@ Item {
 					CommandButton {
 						width: parent.width
 						height: 40
-						visible: !hud.localPlayerResigned && !hud.missionIsVictory && !hud.missionIsDefeat
+						visible: !hud.replayPlaying && !hud.localPlayerResigned && !hud.missionIsVictory && !hud.missionIsDefeat
 						label: qsTr("Resign")
 						onPressed: hud.setMenuPage("resign")
 					}
@@ -1459,11 +1534,66 @@ Item {
 					}
 				}
 
+				Column {
+					width: parent.width
+					spacing: 8
+					visible: hud.menuPage === "exportreplay"
+					onVisibleChanged: {
+						if (visible)
+							replaySlotInput.text = hud.defaultSaveName()
+					}
+
+					Text {
+						width: parent.width
+						wrapMode: Text.WordWrap
+						color: textColor
+						text: hud.replayRecording
+							? qsTr("Save the recording so far to the save directory.")
+							: qsTr("Enable replay recording at the start of the game to use this feature.")
+					}
+
+					Rectangle {
+						width: parent.width
+						height: 34
+						visible: hud.replayRecording
+						color: "#0d141b"
+						border.color: "#6b5b45"
+						radius: 3
+						TextInput {
+							id: replaySlotInput
+							anchors.fill: parent
+							anchors.margins: 8
+							verticalAlignment: TextInput.AlignVCenter
+							color: "#f8fafc"
+							font.pixelSize: 13
+							selectByMouse: true
+							clip: true
+							onAccepted: hud.exportReplay(text)
+						}
+					}
+
+					CommandButton {
+						width: parent.width
+						visible: hud.replayRecording
+						label: qsTr("Save Replay")
+						onPressed: hud.exportReplay(replaySlotInput.text)
+					}
+					CommandButton {
+						width: parent.width
+						label: qsTr("Back")
+						onPressed: hud.setMenuPage("main")
+					}
+				}
+
 				// --- Save / Load Page ---
 				Column {
 					width: parent.width
 					spacing: 8
 					visible: hud.menuPage === "saveload"
+					onVisibleChanged: {
+						if (visible)
+							saveSlotInput.text = hud.defaultSaveName()
+					}
 
 					Row {
 						width: parent.width
@@ -1483,8 +1613,9 @@ Item {
 								verticalAlignment: TextInput.AlignVCenter
 								color: "#f8fafc"
 								font.pixelSize: 13
-								text: "quicksave"
 								selectByMouse: true
+								clip: true
+								onAccepted: hud.saveGame(text)
 							}
 						}
 
@@ -1567,7 +1698,7 @@ Item {
 				// --- Settings Page ---
 				Column {
 					width: parent.width
-					spacing: 10
+					spacing: 8
 					visible: hud.menuPage === "settings"
 
 					Text {
@@ -1583,37 +1714,110 @@ Item {
 							delegate: CommandButton {
 								required property real modelData
 								width: (parent.width - 24) / 5
-								height: 32
+								height: 30
 								active: Math.abs(hud.gameSpeed - modelData) < 0.05
 								label: modelData.toFixed(1) + "x"
 								onPressed: hud.setGameSpeed(modelData)
 							}
 						}
 					}
-					CommandButton {
+					Row {
 						width: parent.width
-						height: 36
-						active: hud.fogEnabled
-						label: qsTr("Fog of War: %1").arg(hud.fogEnabled ? qsTr("ON") : qsTr("OFF"))
-						onPressed: hud.toggleFogSetting()
+						spacing: 6
+						CommandButton {
+							width: !hud.replayPlaying ? (parent.width - 6) / 2 : 0
+							height: 32
+							active: hud.fogEnabled
+							visible: !hud.replayPlaying
+							label: qsTr("Fog of War: %1").arg(hud.fogEnabled ? qsTr("ON") : qsTr("OFF"))
+							onPressed: hud.toggleFogSetting()
+						}
+						CommandButton {
+							width: !hud.replayPlaying ? (parent.width - 6) / 2 : parent.width
+							height: 32
+							active: !hud.audioMuted
+							label: qsTr("Audio: %1").arg(hud.audioMuted ? qsTr("MUTED") : qsTr("ON"))
+							onPressed: hud.toggleAudioMuted()
+						}
+					}
+					Row {
+						width: parent.width
+						spacing: 6
+						CommandButton {
+							width: (parent.width - 6) / 2
+							height: 32
+							active: hud.mapUnits
+							label: qsTr("Minimap Units: %1").arg(hud.mapUnits ? qsTr("ON") : qsTr("OFF"))
+							onPressed: hud.toggleMapUnits()
+						}
+						CommandButton {
+							width: (parent.width - 6) / 2
+							height: 32
+							active: hud.mapViewport
+							label: qsTr("Minimap Viewport: %1").arg(hud.mapViewport ? qsTr("ON") : qsTr("OFF"))
+							onPressed: hud.toggleMapViewport()
+						}
+					}
+					Text {
+						text: qsTr("Music Volume: %1%").arg(Math.round(hud.musicVolume * 100))
+						color: textColor
+						font.pixelSize: 13
+					}
+					Row {
+						width: parent.width
+						spacing: 6
+						Repeater {
+							model: [0.0, 0.25, 0.5, 0.75, 1.0]
+							delegate: CommandButton {
+								required property real modelData
+								width: (parent.width - 24) / 5
+								height: 28
+								active: Math.abs(hud.musicVolume - modelData) < 0.08
+								label: Math.round(modelData * 100) + "%"
+								onPressed: hud.setMusicVolume(modelData)
+							}
+						}
+					}
+					Text {
+						text: qsTr("SFX Volume: %1%").arg(Math.round(hud.sfxVolume * 100))
+						color: textColor
+						font.pixelSize: 13
+					}
+					Row {
+						width: parent.width
+						spacing: 6
+						Repeater {
+							model: [0.0, 0.25, 0.5, 0.75, 1.0]
+							delegate: CommandButton {
+								required property real modelData
+								width: (parent.width - 24) / 5
+								height: 28
+								active: Math.abs(hud.sfxVolume - modelData) < 0.08
+								label: Math.round(modelData * 100) + "%"
+								onPressed: hud.setSfxVolume(modelData)
+							}
+						}
+					}
+					Row {
+						width: parent.width
+						spacing: 6
+						CommandButton {
+							width: (parent.width - 6) / 2
+							height: 32
+							active: true
+							label: qsTr("Voice: %1").arg(hud.voiceLanguage.toUpperCase())
+							onPressed: hud.toggleVoiceLanguage()
+						}
+						CommandButton {
+							width: (parent.width - 6) / 2
+							height: 32
+							label: qsTr("Next Track")
+							onPressed: hud.nextMusicTrack()
+						}
 					}
 					CommandButton {
 						width: parent.width
-						height: 36
-						active: hud.mapUnits
-						label: qsTr("Minimap Units: %1").arg(hud.mapUnits ? qsTr("ON") : qsTr("OFF"))
-						onPressed: hud.toggleMapUnits()
-					}
-					CommandButton {
-						width: parent.width
-						height: 36
-						active: hud.mapViewport
-						label: qsTr("Minimap Viewport: %1").arg(hud.mapViewport ? qsTr("ON") : qsTr("OFF"))
-						onPressed: hud.toggleMapViewport()
-					}
-					CommandButton {
-						width: parent.width
-						height: 36
+						height: 34
 						label: qsTr("Back")
 						onPressed: hud.setMenuPage("main")
 					}

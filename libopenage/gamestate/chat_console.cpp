@@ -911,6 +911,9 @@ ChatCommandResult ChatConsole::execute(const std::string &raw_input, player_id_t
 	if (trimmed.empty()) {
 		return {};
 	}
+	if (this->sim.is_playing_replay() or this->sim.records_replay()) {
+		return {true, true, true, "The game console is unavailable during recording or playback."};
+	}
 	const auto game = this->sim.get_game();
 	const auto state = game ? game->get_state() : nullptr;
 	std::string sender_name = "Player " + std::to_string(sender_player + 1);

@@ -85,7 +85,7 @@ greenfield for this phase。SelectionModel 在 P4.4A 已存在，但只
 - ✅ **Step 14 数据层**：SelectionModel 多选（set/add/
   remove/clear），enemy 不进 command selection 的逻辑由
   `resolve_context_action` 在 P4.4D 阶段已经完成。
-  Shift+click 落地的 GUI wiring（QML keyhandler → 
+  Shift+click 落地的 GUI wiring（QML keyhandler →
   SelectionModel::add_to_selection / remove_from_selection）
   **未做**（属于 P4.4E 范围）。
 - ⚠️ **Step 15 多选 HUD 展示**：SelectionModel 暴露

@@ -100,6 +100,8 @@ private:
 	 * The factory that is used to create the entity.
 	 */
 	std::shared_ptr<gamestate::EntityFactory> factory;
+	/** Debug spawn sequence starts independently for each game. */
+	size_t next_entity_type{0};
 };
 
 } // namespace event

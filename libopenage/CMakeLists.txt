@@ -67,7 +67,7 @@ set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
 find_package(Threads REQUIRED)
 
 set(QT_VERSION_REQ "6.2")
-find_package(Qt6 ${QT_VERSION_REQ} REQUIRED COMPONENTS Core Quick Multimedia)
+find_package(Qt6 ${QT_VERSION_REQ} REQUIRED COMPONENTS Core Quick Multimedia Network)
 
 if(WANT_BACKTRACE)
 	find_package(GCCBacktrace)
@@ -299,6 +299,7 @@ target_link_libraries(libopenage
 		Qt6::Core
 		Qt6::Quick
 		Qt6::Multimedia
+		Qt6::Network
 )
 
 ##################################################

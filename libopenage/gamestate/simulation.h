@@ -3,13 +3,16 @@
 #pragma once
 
 #include <atomic>
-#include <vector>
+#include <optional>
 #include <shared_mutex>
+#include <vector>
 
 #include "util/path.h"
 #include "time/time.h"
 
+#include "event/eventhandler.h"
 #include "gamestate/event/removal.h"
+#include "gamestate/types.h"
 
 namespace openage {
 
@@ -23,7 +26,6 @@ class CVarManager;
 
 namespace event {
 class EventLoop;
-class EventHandler;
 } // namespace event
 
 namespace renderer {
@@ -70,6 +72,16 @@ enum class SimulationLifecycle {
 };
 
 const char *to_string(SimulationLifecycle s);
+
+/** Timing of event batches on the simulation thread. */
+struct MatchPerformance {
+	int64_t batches{0};
+	int64_t elapsed_us{0};
+	int64_t peak_us{0};
+	int64_t cpu_samples{0};
+	int64_t cpu_us{0};
+	int64_t cpu_peak_us{0};
+};
 
 /**
  * Gameplay subsystem of the engine.
@@ -141,11 +153,37 @@ public:
 	void run();
 	/** Configure explicitly selected computer players after initialization. */
 	void configure_ai(const std::string &json);
+	/** Set the native replay mode before the runtime is initialized. */
+	void configure_replay(const std::string &input, const std::string &output,
+	                      double takeover_at, player_id_t player, bool headless,
+	                      const std::string &takeover_ai_config = {});
+	/** Prepare the recorded AI profiles and validate the replay seat. */
+	void initialize_replay(const std::string &ai_config);
+	/** Write the replay through the last completed batch. An empty path uses the configured exit destination. */
+	void export_replay(const std::string &path = {}) const;
+	/** Submit a player order through the recording/playback boundary. */
+	std::shared_ptr<openage::event::Event> submit_player_event(
+		const std::string &handler, time::time_t at, openage::event::EventHandler::param_map::map_t params);
+	bool is_playing_replay() const;
+	bool records_replay() const;
+	/** Scenario definition used to start this match, or empty for a procedural map. */
+	const std::string &get_scenario_fqon() const { return this->scenario_fqon; }
+	player_id_t replay_player() const;
+	/** Select the human seat while initializing normal game mode. */
+	bool set_local_player(player_id_t player);
+	/** Request live control at the current playback time. */
+	bool request_replay_takeover(player_id_t player);
+	/** Last timestamp in the recording, if this session opened a replay. */
+	std::optional<time::time_t> replay_duration() const;
+	/** Enable match HUD statistics during initialization. */
+	void enable_match_statistics();
+	MatchPerformance match_performance() const;
+
 	/** Canonical submitted AI operations, for headless regression tests. */
 	std::string ai_trace() const;
 	std::string ai_perf_report() const;
 	std::string ai_snapshot(time::time_t at) const;
-	bool has_ai() const { return not this->computer_players.empty(); }
+	bool has_ai() const;
 
 
 	/**
@@ -312,6 +350,15 @@ public:
 	std::atomic<bool> running;
 
 private:
+	struct ReplayRuntime;
+	std::shared_ptr<ReplayRuntime> replay;
+	player_id_t local_player{0};
+	bool collect_match_statistics{false};
+	MatchPerformance match_timing;
+	std::shared_ptr<openage::event::Event> dispatch_player_event(
+		const std::string &handler, time::time_t at,
+		const openage::event::EventHandler::param_map::map_t &params);
+
 	std::shared_ptr<event::EconomyActionHandler> economy_handler;
 	std::vector<std::shared_ptr<openage::event::EventHandler>> computer_players;
 	/**

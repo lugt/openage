@@ -25,7 +25,9 @@ add_sources(libopenage MODULE
 	commerce.cpp
 	island_map.cpp
 	movement_tests.cpp
+	multiplayer.cpp
 	naval.cpp
+	replay.cpp
 	save_container.cpp
 	score.cpp
 	state_snapshot.cpp

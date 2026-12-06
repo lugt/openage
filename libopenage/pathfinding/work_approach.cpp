@@ -145,6 +145,27 @@ std::vector<WorkSlot> generate_work_slots(const gamestate::GameEntity &worker,
 	// distribute flush perimeter slots along all four faces + corners, with a secondary ring fallback.
 	const double width = std::max(0.2, tb.max_x - tb.min_x);
 	const double height = std::max(0.2, tb.max_y - tb.min_y);
+	if (width <= 0.85 and height <= 0.85) {
+		const double rx = width * 0.5;
+		const double ry = height * 0.5;
+		const double ox = rx + mover.radius_x + 0.02;
+		const double oy = ry + mover.radius_y + 0.02;
+		push_xy(tx, ty - oy, 0.0);
+		push_xy(tx, ty + oy, 0.0);
+		push_xy(tx - ox, ty, 0.0);
+		push_xy(tx + ox, ty, 0.0);
+		push_xy(tx - ox, ty - oy, 0.04);
+		push_xy(tx + ox, ty - oy, 0.04);
+		push_xy(tx - ox, ty + oy, 0.04);
+		push_xy(tx + ox, ty + oy, 0.04);
+		const double r2x = rx + mover.radius_x + 0.24;
+		const double r2y = ry + mover.radius_y + 0.24;
+		for (int k = 0; k < 8; ++k) {
+			const double angle = (static_cast<double>(k) + 0.5) * (3.14159265358979323846 / 4.0);
+			push_xy(tx + r2x * std::cos(angle), ty + r2y * std::sin(angle), 0.22);
+		}
+		return slots;
+	}
 	const double pitch = std::max(0.45, 2.0 * std::max(mover.radius_x, mover.radius_y) + 0.12);
 	const int nx = std::max(2, static_cast<int>(std::round(width / pitch)));
 	const int ny = std::max(2, static_cast<int>(std::round(height / pitch)));

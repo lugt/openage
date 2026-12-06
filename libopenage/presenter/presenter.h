@@ -85,6 +85,7 @@ class AssetManager;
 namespace presenter {
 
 class HudQmlAdapter;
+class SoundController;
 
 namespace viewmodel {
 class SelectionModel;
@@ -145,6 +146,14 @@ public:
 	 */
 	void set_time_loop(const std::shared_ptr<time::TimeLoop> &time_loop);
 
+	const std::shared_ptr<input::game::Controller> &get_game_controller() const {
+		return this->game_controller;
+	}
+
+	const std::shared_ptr<renderer::camera::Camera> &get_camera() const {
+		return this->camera;
+	}
+
 	/**
 	 * Initialize the Qt application managing the graphical views. Required
 	 * for creating windows.
@@ -188,7 +197,8 @@ protected:
 	 */
 	void setup_selection_viewmodel();
 
-	// void init_audio();
+	void init_audio();
+	void update_audio();
 
 	/**
 	 * Render all configured render passes in sequence.
@@ -229,6 +239,8 @@ protected:
 	 * State exposed to the mission QML. The adapter outlives the QML engine.
 	 */
 	std::shared_ptr<HudQmlAdapter> mission_hud;
+	std::shared_ptr<SoundController> sound_controller;
+	bool outcome_music_played{false};
 	void send_economy_action(gamestate::entity_id_t actor, const nyan::fqon_t &option,
 	                         std::optional<coord::phys3> position = std::nullopt,
 	                         coord::phys_angle_t building_angle = 0);
@@ -251,6 +263,7 @@ protected:
 		int rotation{0};
 	};
 	std::optional<PendingBuild> pending_build;
+	std::optional<coord::phys3> pending_farm_preview;
 	std::optional<gamestate::entity_id_t> pending_repair;
 	std::optional<std::vector<gamestate::entity_id_t>> pending_disembark;
 	Qt::MouseButtons placement_buttons;
@@ -260,6 +273,7 @@ protected:
 	time_nsec_t startup_origin_ns{0};
 	time::time_t next_minimap_update{0};
 	void update_campaign_map();
+	void sync_replay_seat();
 
 	/**
 	 * Qt-based GUI for interface.

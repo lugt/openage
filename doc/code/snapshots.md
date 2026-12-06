@@ -41,6 +41,7 @@ The binary format is specified in [Native save container](game_simulation/save_c
 Live saves capture the fixed-point time of the last completed event batch.
 They include each producer's FIFO jobs, paid costs, reserved population, active job timing and completion tokens.
 Loading remaps producers to the recreated entities and schedules completion events in saved order at the same offsets from the load point.
+Position and facing timelines restore their original keyframes, including frames after the save point and both sides of facing jumps.
 The loader requires the corresponding game setup to be initialized.
 If a removed producer still has paid jobs, wait until its pending completion processes the refunds before saving.
 

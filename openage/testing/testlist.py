@@ -29,6 +29,7 @@ def tests_py():
     yield "openage.testing.launcher.converted_campaign_imports"
     yield "openage.testing.launcher.converted_campaign_selectable_definitions"
     yield "openage.testing.launcher.launch_contracts"
+    yield "openage.testing.launcher.dump_save_outside_build"
     yield "openage.testing.launcher.parallel_golden_contracts"
     yield "openage.testing.terrain.cached_conversion"
     yield "openage.convert.processor.conversion.de2.tests.media_requests"
@@ -76,10 +77,10 @@ def tests_py():
         "translates the exception back and forth a few times",
     )
     yield ("openage.nyan.tests.number_typing", "strict int/float typing of nyan members")
-    yield ("openage.testing.misc_cpp.enum", "tests the interface for C++'s util::Enum class")
     yield "openage.nyan.tests.fqon_bounds"
     yield "openage.convert.value_object.read.media.tests.input_bounds"
     yield "openage.convert.value_object.read.media.tests.slp_input_bounds"
+    yield ("openage.testing.misc_cpp.enum", "tests the interface for C++'s util::Enum class")
     yield ("openage.util.fslike.test.test", "test the filesystem abstraction subsystem")
     yield ("openage.util.fslike.cpp_tests.test", "access Python fslikes through C++ paths")
     yield "openage.util.threading.test_concurrent_chain"
@@ -100,10 +101,12 @@ def demos_py():
     yield ("openage.convert.service.export.opus.demo.convert", "encodes an opus file from a wave file")
     yield ("openage.event.demo.curvepong", "play pong on steroids through future prediction")
     yield ("openage.gamestate.tests.simulation_demo", "showcases the game simulation")
+    yield ("openage.gamestate.multiplayer.client_demo", "join a local TCP match and send a move")
     yield ("openage.pathfinding.tests.path_demo", "showcases the pathfinding system")
     yield ("openage.renderer.tests.renderer_demo", "showcases the renderer")
     yield ("openage.renderer.tests.renderer_stresstest", "stresstests for the renderer")
     yield ("openage.main.tests.engine_demo", "showcases the engine features")
+    yield ("openage.main.tests.wallace_mission4_gather_demo", "Wallace Mission 4 live-window automated gathering demo")
 
 
 def benchmark_py():
@@ -153,11 +156,24 @@ def tests_cpp():
     yield "openage::testing::ranged_projectile_hit_dodge_and_ai"
     yield "openage::testing::wildlife_neighbors"
     yield "openage::gamestate::event::tests::construction_schedule"
-    yield "openage::gamestate::event::tests::building_placement_anchor"
-    yield "openage::gamestate::event::tests::production_checkpoint"
     yield "openage::testing::nyan_input_bounds"
     yield "openage::renderer::resources::parser::tests::argument_bounds"
+    yield "openage::gamestate::event::tests::building_placement_anchor"
+    yield "openage::gamestate::event::tests::production_checkpoint"
     yield "openage::gamestate::tests::save_format"
+    yield "openage::gamestate::tests::multiplayer_snapshot_codec"
+    yield "openage::presenter::multiplayer_client_curve"
+    yield (
+        "openage::gamestate::tests::multiplayer_seat_views",
+        "authoritative movement and per-seat curve visibility",
+        lambda env: env["has_assets"],
+    )
+    yield "openage::testing::replay_codec"
+    yield (
+        "openage::testing::replay_takeover",
+        "native replay recording and takeover preserve an active production queue",
+        lambda env: env["has_assets"],
+    )
     yield (
         "openage::testing::wildlife_behavior",
         "neutral wildlife movement, combat, capture and villager repair",
@@ -189,11 +205,17 @@ def tests_cpp():
         lambda env: env["has_assets"],
     )
     yield (
+        "openage::testing::adjacent_resource_gather_slots",
+        "adjacent touching resources without gaps and simultaneous multi-villager gathering",
+        lambda env: env["has_assets"],
+    )
+    yield (
         "openage::testing::dynamic_dropoff_selection",
         "automatic switching to newly completed drop-off buildings",
         lambda env: env["has_assets"],
     )
     yield "openage::testing::presenter_without_scenario"
+    yield "openage::testing::audio_engine"
     yield "openage::coord::tests::coord"
     yield "openage::datastructure::tests::concurrent_queue"
     yield "openage::datastructure::tests::constexpr_map"
@@ -202,6 +224,7 @@ def tests_cpp():
     yield "openage::path::tests::path_node", "pathfinding"
     yield "openage::path::tests::flow_field", "pathfinding"
     yield "openage::path::tests::grid_from_sectors", "pathfinding"
+    yield "openage::path::tests::field_bounds", "pathfinding"
     yield "openage::pyinterface::tests::pyobject"
     yield "openage::pyinterface::tests::err_py_to_cpp"
     yield "openage::renderer::tests::font"
@@ -219,11 +242,11 @@ def tests_cpp():
     yield "openage::curve::tests::container"
     yield "openage::curve::tests::curve_types"
     yield "openage::event::tests::eventtrigger"
+    yield "openage::event::tests::repeat_time_bounds"
 
 
 def demos_cpp():
     """
-    yield "openage::path::tests::field_bounds", "pathfinding"
     Yields tuples of (name, description) for all C++ demo methods.
     """
 
@@ -235,13 +258,18 @@ def demos_cpp():
         "openage::console::tests::interactive",
         "showcases console as an interactive terminal on your current tty",
     )
+    yield ("openage::presenter::multiplayer_client_demo", "show the local multiplayer seat view")
+    yield (
+        "openage::presenter::multiplayer_client_input_demo",
+        "exercise loopback unit selection and movement",
+    )
+    yield ("openage::gamestate::tests::multiplayer_loopback", "run a local two-seat TCP match")
     yield ("openage::error::demo", "showcases the openage exceptions, including backtraces")
     yield ("openage::gamestate::tests::activity_demo", "showcases the activity system in the gamestate")
     yield ("openage::input::tests::action_demo", "showcases the low-level input system")
     yield ("openage::log::tests::demo", "showcases the logging system")
     yield ("openage::pyinterface::tests::err_py_to_cpp_demo", "translates a Python exception to C++")
     yield ("openage::pyinterface::tests::pyobject_demo", "a tiny interactive interpreter using PyObjectRef")
-    yield "openage::event::tests::repeat_time_bounds"
 
 
 def benchmark_cpp():

@@ -68,8 +68,31 @@ void DeathEventHandler::invoke(
 
 	gstate->invalidate_visibility();
 	gstate->invalidate_economies();
-	gstate->record_enemy_loss(target_id, params.get("killer", player_id_t{UINT64_MAX}), time);
+	gstate->record_enemy_loss(target_id, params.get("killer", player_id_t{UINT64_MAX}), time, true);
 	entity->render_death(time);
+
+	{
+		coord::phys3 death_pos{0, 0, 0};
+		if (auto pos_comp = entity->try_get_component_as<component::Position>(component::component_t::POSITION)) {
+			death_pos = pos_comp->get_positions().get(time);
+		}
+		const auto &def = entity->definition;
+		std::string cue = "unit.infantry.death";
+		if (entity->has_component(component::component_t::BUILD)) {
+			cue = "building.destroy";
+		}
+		else if (def.find("Villager") != std::string::npos) {
+			cue = "unit.villager.death";
+		}
+		else if (def.find("Knight") != std::string::npos or def.find("Cavalry") != std::string::npos
+		         or def.find("Scout") != std::string::npos or def.find("Camel") != std::string::npos) {
+			cue = "unit.cavalry.death";
+		}
+		else if (def.find("Archer") != std::string::npos or def.find("Skirmisher") != std::string::npos) {
+			cue = "unit.archer.death";
+		}
+		gstate->emit_audio_cue(std::move(cue), death_pos, true, 0);
+	}
 	log::log(MSG(info) << "DeathEventHandler: target " << target_id
 	                   << " HP transition fired at t=" << time
 	                   << " -- entity marked dead (idempotent gate)");

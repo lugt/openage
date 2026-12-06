@@ -2,10 +2,14 @@
 
 module;
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -24,13 +28,33 @@ module;
 #include <QWheelEvent>
 
 #include "config.h"
+#include "engine/engine.h"
+#include "event/event_loop.h"
+#include "event/eventhandler.h"
+#include "gamestate/component/internal/commands/types.h"
+#include "gamestate/component/internal/ownership.h"
+#include "gamestate/component/internal/position.h"
+#include "gamestate/component/types.h"
+#include "gamestate/event/send_command.h"
+#include "gamestate/event/send_command.h"
+#include "gamestate/game.h"
+#include "gamestate/game_entity.h"
 #include "gamestate/save_load.h"
 #include "gamestate/simulation.h"
+#include "gamestate/types.h"
+#include "input/controller/game/controller.h"
 #include "input/controller/hud/binding_context.h"
 #include "input/controller/hud/controller.h"
 #include "input/event.h"
 #include "presenter/hud_qml_adapter.h"
+#include "presenter/presenter.h"
+#include "presenter/sound_controller.h"
+#include "audio/audio_manager.h"
+#include "audio/opus_dynamic_loader.h"
+#include "audio/opus_in_memory_loader.h"
+#include "gamestate/game_state.h"
 #include "presenter/viewmodel/selection_model.h"
+#include "renderer/camera/camera.h"
 #include "renderer/gui/guisys/public/gui_application.h"
 #include "renderer/stages/hud/render_entity.h"
 #include "renderer/window_event_handler.h"
@@ -41,6 +65,8 @@ module;
 #include "util/fslike/directory.h"
 
 export module openage.presenter.tests;
+
+import nyan;
 
 export namespace openage::presenter::tests {
 
@@ -172,7 +198,16 @@ void hud_clicks(bool native = false) {
 		click("Save / Load Game");
 		TESTEQUALS(hud.menu_page().toStdString(), "saveload");
 		click("Back");
+		click("Save Game Replay As");
+		TESTEQUALS(hud.menu_page().toStdString(), "exportreplay");
+		TESTEQUALS(find_button(root, "Save Replay") == nullptr, true);
+		click("Back");
 		click("Resume Game (Esc)");
+		TESTEQUALS(hud.menu_open(), false);
+		click("Match data");
+		click("AI performance");
+		click("Match overview");
+		click("Match data");
 		TESTEQUALS(hud.menu_open(), false);
 		hud.set_selection_details({}, {}, 0, true, {});
 		const int previous_stops = stops;
@@ -182,12 +217,20 @@ void hud_clicks(bool native = false) {
 		click("Stop");
 		TESTEQUALS(stops, previous_stops + 1);
 
-		const QVariantList cards{QVariantMap{{"id", 1}, {"name", "Villager"}}};
+		QVariantMap villager{{"id", 1}, {"name", "Villager"}, {"canGather", true},
+		                    {"carriedResource", "Wood"}, {"carriedAmount", 2}};
 		const QVariantList actions{
 			QVariantMap{{"id", "house"}, {"name", "House"}, {"build", true}, {"category", "economic"}},
 			QVariantMap{{"id", "barracks"}, {"name", "Barracks"}, {"build", true}, {"category", "military"}},
 		};
-		hud.set_selection_details(cards, actions, 0, true, {});
+		const auto resource_label = root->findChild<QQuickItem *>("selectedResources");
+		TESTEQUALS(resource_label != nullptr, true);
+		hud.set_selection_details({QVariantMap{{"id", 3}, {"name", "Oak Tree"},
+		                                      {"remainingResource", "Wood"}, {"remainingAmount", 97}}},
+		                          {}, 0, false, {});
+		TESTEQUALS(resource_label->property("text").toString().toStdString(), "Wood remaining: 97");
+		hud.set_selection_details({villager}, actions, 0, true, {});
+		TESTEQUALS(resource_label->property("text").toString().toStdString(), "Carrying Wood: 2");
 		TESTEQUALS(hud.command_options().size(), 2);
 		click("Ec");
 		TESTEQUALS(hud.command_page().toStdString(), "economic");
@@ -195,7 +238,9 @@ void hud_clicks(bool native = false) {
 		click("Ho");
 		TESTEQUALS(requested.toStdString(), "house");
 		// Health/resource refreshes must not kick the user out of a submenu.
-		hud.set_selection_details(cards, actions, 1, true, {});
+		villager["carriedAmount"] = 3;
+		hud.set_selection_details({villager}, actions, 1, true, {});
+		TESTEQUALS(resource_label->property("text").toString().toStdString(), "Carrying Wood: 3");
 		TESTEQUALS(hud.command_page().toStdString(), "economic");
 		click("Back");
 		TESTEQUALS(hud.command_page().isEmpty(), true);
@@ -416,6 +461,378 @@ void mouse_selection_regression() {
 	const auto unfocused_drag = router.pop_events();
 	TESTEQUALS(unfocused_drag.size(), 2);
 	TESTEQUALS(unfocused_drag.back()->type(), QEvent::FocusOut);
+}
+
+/** Verify AudioManager mixing/mute/volume, SoundController manifest/voice switching, and GameState cue queue. */
+void audio_engine() {
+	// 1. GameState audio cue queue: disabled by default (headless zero-overhead), active when enabled.
+	gamestate::GameState state{nyan::Database::create(), nullptr};
+	state.emit_audio_cue("combat.melee", coord::phys3{1, 2, 0}, true, 1);
+	TESTEQUALS(state.drain_audio_cues().size(), 0);
+
+	state.set_audio_events_enabled(true);
+	state.emit_audio_cue("combat.melee", coord::phys3{1, 2, 0}, true, 1);
+	state.emit_audio_cue("econ.chop", coord::phys3{3, 4, 0}, true, 1);
+	auto drained = state.drain_audio_cues();
+	TESTEQUALS(drained.size(), 2);
+	TESTEQUALS(drained[0].cue, "combat.melee");
+	TESTEQUALS(drained[1].cue, "econ.chop");
+	TESTEQUALS(state.drain_audio_cues().size(), 0);
+
+	// 2. AudioManager volume, mute, and empty mix callback safety.
+	audio::AudioManager mgr{nullptr};
+	mgr.set_master_volume(0.5f);
+	TESTEQUALS(mgr.get_master_volume() > 0.45f and mgr.get_master_volume() < 0.55f, true);
+	mgr.set_category_volume(audio::category_t::MUSIC, 0.25f);
+	TESTEQUALS(mgr.get_category_volume(audio::category_t::MUSIC) > 0.20f
+	               and mgr.get_category_volume(audio::category_t::MUSIC) < 0.30f,
+	           true);
+	mgr.set_muted(true);
+	TESTEQUALS(mgr.is_muted(), true);
+	std::vector<int16_t> buf(256, 42);
+	mgr.audio_callback(buf.data(), static_cast<int>(buf.size()));
+	for (int16_t s : buf) {
+		TESTEQUALS(s, 0);
+	}
+	mgr.set_muted(false);
+
+	// 3. SoundController with converted audio bundle (if present on disk).
+	auto root = std::make_shared<util::fslike::Directory>(config::buildsystem_sourcefile_dir)->root();
+	auto audio_dir = root / "assets" / "converted" / "audio";
+	SoundController sc{audio_dir};
+	TESTEQUALS(sc.get_voice_language(), "en");
+	sc.set_voice_language("zh");
+	TESTEQUALS(sc.get_voice_language(), "zh");
+	sc.set_voice_language("en");
+	if ((audio_dir / "manifest.json").is_file()) {
+		TESTEQUALS(sc.loaded_cue_count() > 100, true);
+	}
+
+	// 4. OpusDynamicLoader & OpusInMemoryLoader EOF/boundary robustness.
+	auto sample_music = audio_dir / "music" / "dlc2" / "315992818.opus";
+	if (sample_music.is_file()) {
+		audio::OpusInMemoryLoader mem_music{sample_music};
+		size_t total = mem_music.get_resource().size();
+		TESTEQUALS(total > 0 and (total % 2) == 0, true);
+		audio::OpusDynamicLoader dyn{sample_music};
+		std::vector<int16_t> chunk(1024, 0);
+		TESTEQUALS(dyn.load_chunk(chunk.data(), total, 1024), 0);
+		TESTEQUALS(dyn.load_chunk(chunk.data(), total + 64, 1024), 0);
+		TESTEQUALS(dyn.load_chunk(chunk.data(), 0, 0), 0);
+		if (total >= 512) {
+			size_t tail = dyn.load_chunk(chunk.data(), total - 512, 1024);
+			TESTEQUALS(tail <= 512 and (tail % 2) == 0, true);
+		}
+	}
+	auto sample_sfx = audio_dir / "sfx" / "1010371078.opus";
+	if (sample_sfx.is_file()) {
+		audio::OpusInMemoryLoader mem{sample_sfx};
+		auto pcm = mem.get_resource();
+		TESTEQUALS(not pcm.empty() and (pcm.size() % 2) == 0, true);
+	}
+}
+
+} // namespace openage::presenter::tests
+
+namespace openage::presenter::tests {
+namespace {
+
+class Wallace4GatherStepHandler final : public openage::event::OnceEventHandler {
+public:
+	Wallace4GatherStepHandler(std::weak_ptr<gamestate::GameSimulation> sim,
+	                          std::weak_ptr<presenter::Presenter> pres) :
+		openage::event::OnceEventHandler{"demo.wallace4_gather"},
+		sim{std::move(sim)},
+		pres{std::move(pres)} {}
+
+	void setup_event(const std::shared_ptr<openage::event::Event> &,
+	                 const std::shared_ptr<openage::event::State> &) override {}
+
+	time::time_t predict_invoke_time(const std::shared_ptr<openage::event::EventEntity> &,
+	                                 const std::shared_ptr<openage::event::State> &,
+	                                 const time::time_t &at) override {
+		return at;
+	}
+
+	void invoke(openage::event::EventLoop &loop,
+	            const std::shared_ptr<openage::event::EventEntity> &target,
+	            const std::shared_ptr<openage::event::State> &state,
+	            const time::time_t &time,
+	            const param_map &params) override {
+		auto sim_ptr = this->sim.lock();
+		auto pres_ptr = this->pres.lock();
+		auto gstate = std::dynamic_pointer_cast<gamestate::GameState>(state);
+		if (not sim_ptr or not pres_ptr or not gstate) {
+			return;
+		}
+
+		const int step = params.get("step", 0);
+		auto controller = pres_ptr->get_game_controller();
+		auto camera = pres_ptr->get_camera();
+
+		auto entity_pos = [&](gamestate::entity_id_t id) -> std::optional<coord::phys3> {
+			auto ent = gstate->get_game_entity(id);
+			if (not ent) {
+				return std::nullopt;
+			}
+			auto pos = ent->try_get_component_as<gamestate::component::Position>(
+				gamestate::component::component_t::POSITION);
+			if (not pos) {
+				return std::nullopt;
+			}
+			return pos->get_positions().get(time);
+		};
+
+		auto distance_sq = [&](const coord::phys3 &a, const coord::phys3 &b) {
+			const double dx = a.ne.to_double() - b.ne.to_double();
+			const double dy = a.se.to_double() - b.se.to_double();
+			return dx * dx + dy * dy;
+		};
+
+		std::optional<gamestate::entity_id_t> tc_id;
+		std::vector<gamestate::entity_id_t> villagers;
+		std::vector<gamestate::entity_id_t> sheep;
+		std::vector<gamestate::entity_id_t> forage_or_trees;
+
+		for (const auto &[id, ent] : gstate->get_game_entities()) {
+			if (not ent or ent->is_dead()) {
+				continue;
+			}
+			if (auto own = ent->try_get_component_as<gamestate::component::Ownership>(
+					gamestate::component::component_t::OWNERSHIP)) {
+				if (own->get_owners().get(time) == 0) {
+					if (ent->definition.find("TownCenter") != std::string::npos) {
+						tc_id = id;
+					}
+					else if (ent->definition.find("Villager") != std::string::npos) {
+						villagers.push_back(id);
+					}
+				}
+			}
+			if (ent->resource_spot and ent->resource_spot->remaining > 0) {
+				if (ent->definition.find("Unit594") != std::string::npos
+				    or ent->definition.find("Sheep") != std::string::npos) {
+					sheep.push_back(id);
+				}
+				else if (ent->definition.find("BerryBush") != std::string::npos
+				         or ent->definition.find("Unit411") != std::string::npos
+				         or ent->definition.find("Unit349") != std::string::npos) {
+					forage_or_trees.push_back(id);
+				}
+			}
+		}
+
+		std::ranges::sort(villagers);
+
+		coord::phys3 anchor{10, 10, 0};
+		if (tc_id) {
+			if (auto p = entity_pos(*tc_id)) {
+				anchor = *p;
+			}
+		}
+		else if (not villagers.empty()) {
+			if (auto p = entity_pos(villagers.front())) {
+				anchor = *p;
+			}
+		}
+
+		auto nearest_id = [&](const std::vector<gamestate::entity_id_t> &candidates,
+		                      const coord::phys3 &ref) -> std::optional<gamestate::entity_id_t> {
+			std::optional<gamestate::entity_id_t> best;
+			double best_d2 = std::numeric_limits<double>::max();
+			for (auto id : candidates) {
+				if (auto p = entity_pos(id)) {
+					double d2 = distance_sq(*p, ref);
+					if (d2 < best_d2) {
+						best_d2 = d2;
+						best = id;
+					}
+				}
+			}
+			return best;
+		};
+
+		if (step == 0) {
+			log::log(INFO << "wallace_mission4_gather_demo: step 0 - focusing TC and selecting villagers ("
+			              << villagers.size() << " villagers, " << sheep.size() << " sheep, "
+			              << forage_or_trees.size() << " forage/trees)");
+			if (camera) {
+				camera->look_at_coord(anchor.to_scene3());
+			}
+			if (controller and not villagers.empty()) {
+				std::vector<gamestate::entity_id_t> select_ids;
+				for (size_t i = 0; i < std::min<size_t>(5, villagers.size()); ++i) {
+					select_ids.push_back(villagers[i]);
+				}
+				controller->set_selected(std::move(select_ids));
+			}
+			loop.create_event("demo.wallace4_gather", target, state,
+			                  time + time::time_t::from_double(1.5),
+			                  {{"step", 1}});
+		}
+		else if (step == 1) {
+			auto sheep_id = nearest_id(sheep, anchor);
+			if (sheep_id and not villagers.empty()) {
+				std::vector<gamestate::entity_id_t> sheep_workers;
+				for (size_t i = 0; i < std::min<size_t>(5, villagers.size()); ++i) {
+					sheep_workers.push_back(villagers[i]);
+				}
+				log::log(INFO << "wallace_mission4_gather_demo: step 1 - ordering "
+				              << sheep_workers.size() << " villagers to gather sheep " << *sheep_id);
+				loop.create_event("game.send_command", sim_ptr->get_commander(), state, time, {
+					{"type", gamestate::component::command::command_t::GATHER},
+					{"target_id", *sheep_id},
+					{"entity_ids", sheep_workers},
+					{"issuer", gamestate::player_id_t{0}},
+				});
+				if (camera) {
+					if (auto sp = entity_pos(*sheep_id)) {
+						camera->look_at_coord(sp->to_scene3());
+					}
+				}
+			}
+			loop.create_event("demo.wallace4_gather", target, state,
+			                  time + time::time_t::from_double(5.0),
+			                  {{"step", 2}});
+		}
+		else if (step == 2) {
+			auto res_id = nearest_id(forage_or_trees, anchor);
+			if (res_id and villagers.size() > 5) {
+				std::vector<gamestate::entity_id_t> extra_workers;
+				for (size_t i = 5; i < std::min<size_t>(7, villagers.size()); ++i) {
+					extra_workers.push_back(villagers[i]);
+				}
+				log::log(INFO << "wallace_mission4_gather_demo: step 2 - ordering "
+				              << extra_workers.size() << " villagers to gather resource " << *res_id);
+				loop.create_event("game.send_command", sim_ptr->get_commander(), state, time, {
+					{"type", gamestate::component::command::command_t::GATHER},
+					{"target_id", *res_id},
+					{"entity_ids", extra_workers},
+					{"issuer", gamestate::player_id_t{0}},
+				});
+			}
+			if (tc_id and res_id) {
+				if (auto rp = entity_pos(*res_id)) {
+					if (controller) {
+						controller->set_selected({*tc_id});
+					}
+					log::log(INFO << "wallace_mission4_gather_demo: step 2 - setting TC rally point onto resource "
+					              << *res_id);
+					loop.create_event("game.send_command", sim_ptr->get_commander(), state, time, {
+						{"type", gamestate::component::command::command_t::SET_RALLY},
+						{"entity_ids", std::vector<gamestate::entity_id_t>{*tc_id}},
+						{"target", *rp},
+						{"target_id", *res_id},
+						{"issuer", gamestate::player_id_t{0}},
+					});
+				}
+			}
+			loop.create_event("demo.wallace4_gather", target, state,
+			                  time + time::time_t::from_double(3.0),
+			                  {{"step", 3}});
+		}
+		else if (step == 3) {
+			if (tc_id) {
+				if (auto tc = gstate->get_game_entity(*tc_id)) {
+					for (const auto &opt : tc->action_options) {
+						if (opt.kind == gamestate::ActionKind::Train
+						    and opt.subject.find("Villager") != std::string::npos) {
+							log::log(INFO << "wallace_mission4_gather_demo: step 3 - training villager at TC ("
+							              << opt.subject << ")");
+							loop.create_event("game.economy_action", sim_ptr->get_commander(), state, time, {
+								{"actor", *tc_id},
+								{"option", opt.id},
+								{"issuer", gamestate::player_id_t{0}},
+							});
+							break;
+						}
+					}
+				}
+			}
+			loop.create_event("demo.wallace4_gather", target, state,
+			                  time + time::time_t::from_double(4.0),
+			                  {{"step", 4}});
+		}
+		else if (step == 4) {
+			auto sheep_id = nearest_id(sheep, anchor);
+			if (sheep_id) {
+				if (camera) {
+					if (auto sp = entity_pos(*sheep_id)) {
+						camera->look_at_coord(sp->to_scene3());
+					}
+				}
+			}
+			if (controller and not villagers.empty()) {
+				std::vector<gamestate::entity_id_t> select_ids;
+				for (size_t i = 0; i < std::min<size_t>(5, villagers.size()); ++i) {
+					select_ids.push_back(villagers[i]);
+				}
+				controller->set_selected(std::move(select_ids));
+			}
+			log::log(INFO << "wallace_mission4_gather_demo: step 4 - centered on sheep gatherers; window remains open for inspection");
+		}
+	}
+
+private:
+	std::weak_ptr<gamestate::GameSimulation> sim;
+	std::weak_ptr<presenter::Presenter> pres;
+};
+
+} // namespace
+} // namespace openage::presenter::tests
+
+export namespace openage::presenter::tests {
+
+void wallace_mission4_gather_demo(const util::Path &root) {
+	const std::filesystem::path source_root{config::buildsystem_sourcefile_dir};
+	const std::filesystem::path mission4_dir = source_root / "assets" / "converted" / "campaigns" / "cam1" / "1_Wallace_4";
+	const std::filesystem::path active_dir = source_root / "assets" / "converted" / "ww_mvp" / "campaign" / "william_wallace";
+
+	if (std::filesystem::is_directory(mission4_dir) and std::filesystem::is_directory(active_dir)) {
+		for (const auto *filename : {
+			     "mission_01.nyan",
+			     "original_entities.nyan",
+			     "original_terrain.nyan",
+			     "scenario.json",
+			     "trigger_graph.json",
+		     }) {
+			const auto src = mission4_dir / filename;
+			const auto dst = active_dir / filename;
+			if (std::filesystem::is_regular_file(src)) {
+				std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing);
+			}
+		}
+	}
+
+	renderer::window_settings win_settings;
+	win_settings.width = 1280;
+	win_settings.height = 720;
+	win_settings.mode = renderer::window_mode::WINDOWED;
+
+	engine::Engine engine{
+		engine::Engine::mode::FULL,
+		root,
+		{"de2_base", "ww_mvp"},
+		win_settings,
+		true,
+		"ww_mvp.campaign.william_wallace.mission_01.PlayerSetup",
+		"ww_mvp.campaign.william_wallace.mission_01.Mission",
+	};
+	engine.initialize_runtime();
+
+	auto sim = engine.get_simulation();
+	auto pres = engine.get_presenter();
+	auto loop = sim->get_event_loop();
+	auto gstate = sim->get_game()->get_state();
+	auto handler = std::make_shared<Wallace4GatherStepHandler>(sim, pres);
+	loop->add_event_handler(handler);
+	loop->create_event("demo.wallace4_gather",
+	                   sim->get_commander(),
+	                   gstate,
+	                   time::time_t::from_double(0.5),
+	                   {{"step", 0}});
+
+	engine.loop();
 }
 
 } // namespace openage::presenter::tests

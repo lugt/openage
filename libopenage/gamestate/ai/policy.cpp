@@ -1246,6 +1246,31 @@ public:
 			}
 		}
 
+		if (this->bb.has_home) {
+			for (const auto &sheep : obs.owned) {
+				if (not sheep or sheep->is_dead() or not sheep->definition.ends_with(".Sheep")
+				    or not sheep->has_component(component_t::MOVE)) {
+					continue;
+				}
+				const auto sid = sheep->get_id();
+				if (this->cooldown.contains(sid) and this->cooldown.at(sid) > at) {
+					continue;
+				}
+				const auto pos_comp = sheep->try_get_component_as<component::Position>(component_t::POSITION);
+				if (not pos_comp) {
+					continue;
+				}
+				const auto pos = pos_comp->get_positions().get(at);
+				if (pos_comp->get_positions().get(at + time::time_t{1}) != pos) {
+					continue;
+				}
+				if (manhattan_distance(pos, this->bb.home_anchor) > coord::phys_t{4}.get_raw_value()) {
+					this->cooldown[sid] = at + time::time_t{4};
+					return Order{"MOVE", sid, {}, 0, {}, this->bb.home_anchor};
+				}
+			}
+		}
+
 		{
 			Telemetry::ScopedPhase timer{ctx.telemetry, PerfPhase::Military};
 			if (mission_tactical and dir->tactical_ready) {

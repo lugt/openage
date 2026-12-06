@@ -4,6 +4,7 @@
 
 #include <list>
 #include <memory>
+#include <vector>
 
 #include "coord/phys.h"
 #include "curve/continuous.h"
@@ -75,6 +76,10 @@ public:
 	 * @param angle New angle.
 	 */
 	void set_angle(const time::time_t &time, const coord::phys_angle_t &angle);
+
+	/** Restore both timelines before attaching the entity's renderer and event dependencies. */
+	void restore_curves(std::vector<curve::Keyframe<coord::phys3>> positions,
+	                    std::vector<curve::Keyframe<coord::phys_angle_t>> angles);
 
 private:
 	/**

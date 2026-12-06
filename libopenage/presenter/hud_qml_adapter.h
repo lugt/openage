@@ -15,6 +15,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QImage>
 #include <cstdint>
 #include <memory>
@@ -32,6 +33,8 @@ class Map;
 
 
 namespace openage::presenter {
+
+class SoundController;
 
 
 class HudQmlAdapter : public QObject {
@@ -112,6 +115,7 @@ class HudQmlAdapter : public QObject {
 	Q_PROPERTY(qint64 stone READ stone NOTIFY economy_changed)
 	Q_PROPERTY(qint64 population READ population NOTIFY economy_changed)
 	Q_PROPERTY(qint64 populationCapacity READ population_capacity NOTIFY economy_changed)
+	Q_PROPERTY(QString currentAge READ current_age NOTIFY economy_changed)
 	Q_PROPERTY(int idleVillagers READ idle_villagers NOTIFY idle_villagers_changed)
 	Q_PROPERTY(bool mapUnits READ map_units NOTIFY map_options_changed)
 	Q_PROPERTY(bool mapViewport READ map_viewport NOTIFY map_options_changed)
@@ -125,11 +129,26 @@ class HudQmlAdapter : public QObject {
 	Q_PROPERTY(bool chatOpen READ chat_open NOTIFY chat_open_changed)
 	Q_PROPERTY(QVariantList chatMessages READ chat_messages NOTIFY chat_messages_changed)
 	Q_PROPERTY(bool menuOpen READ menu_open NOTIFY menu_open_changed)
+	Q_PROPERTY(bool hasObjectives READ has_objectives CONSTANT)
+	Q_PROPERTY(bool replayPlaying READ replay_playing NOTIFY replay_changed)
+	Q_PROPERTY(QVariantList matchPlayers READ match_players NOTIFY match_players_changed)
+	Q_PROPERTY(QVariantList replaySeats READ replay_seats NOTIFY replay_seats_changed)
+	Q_PROPERTY(QVariantList matchAi READ match_ai NOTIFY match_ai_changed)
+	Q_PROPERTY(QVariantMap matchPerformance READ match_performance NOTIFY match_performance_changed)
+	Q_PROPERTY(qulonglong replayViewer READ replay_viewer NOTIFY replay_changed)
+	Q_PROPERTY(qreal replayTime READ replay_time NOTIFY replay_changed)
+	Q_PROPERTY(qreal replayDuration READ replay_duration NOTIFY replay_changed)
+	Q_PROPERTY(bool replayPaused READ replay_paused NOTIFY replay_changed)
 	Q_PROPERTY(QString menuPage READ menu_page NOTIFY menu_page_changed)
 	Q_PROPERTY(QString menuStatus READ menu_status NOTIFY menu_status_changed)
+	Q_PROPERTY(bool replayRecording READ replay_recording CONSTANT)
 	Q_PROPERTY(QVariantList saveSlots READ save_slots NOTIFY save_slots_changed)
 	Q_PROPERTY(qreal gameSpeed READ game_speed NOTIFY settings_changed)
 	Q_PROPERTY(bool fogEnabled READ fog_enabled NOTIFY settings_changed)
+	Q_PROPERTY(bool audioMuted READ audio_muted NOTIFY settings_changed)
+	Q_PROPERTY(qreal musicVolume READ music_volume NOTIFY settings_changed)
+	Q_PROPERTY(qreal sfxVolume READ sfx_volume NOTIFY settings_changed)
+	Q_PROPERTY(QString voiceLanguage READ voice_language NOTIFY settings_changed)
 
 public:
 	explicit HudQmlAdapter(QObject *parent = nullptr);
@@ -210,6 +229,7 @@ public:
 	qint64 stone() const { return this->economy.stone; }
 	qint64 population() const { return this->economy.population; }
 	qint64 population_capacity() const { return this->economy.population_capacity; }
+	QString current_age() const { return this->current_age_; }
 	int idle_villagers() const { return this->idle_villagers_; }
 	void set_idle_villagers(int count);
 	Q_INVOKABLE void jumpIdleVillager() { emit idle_villager_requested(); }
@@ -252,25 +272,59 @@ public:
 	Q_INVOKABLE void closeChat();
 	Q_INVOKABLE void submitChat(const QString &text);
 	Q_INVOKABLE void pasteToChat();
+	bool has_objectives() const;
+	bool replay_playing() const;
+	bool replay_recording() const;
+	QVariantList match_players() const { return this->match_players_; }
+	QVariantList replay_seats() const { return this->replay_seats_; }
+	QVariantList match_ai() const { return this->match_ai_; }
+	QVariantMap match_performance() const { return this->match_performance_; }
+	qulonglong replay_viewer() const { return this->replay_viewer_; }
+	qreal replay_time() const { return this->replay_time_; }
+	qreal replay_duration() const;
+	bool replay_paused() const { return this->replay_paused_; }
+	void refresh_match();
+	Q_INVOKABLE void viewReplayPlayer(qulonglong player);
+	Q_INVOKABLE void toggleReplayPause();
 	bool menu_open() const { return this->menu_open_; }
 	QString menu_page() const { return this->menu_page_; }
 	QString menu_status() const { return this->menu_status_; }
 	QVariantList save_slots() const { return this->save_slots_; }
 	qreal game_speed() const { return this->game_speed_; }
 	bool fog_enabled() const;
+	bool audio_muted() const;
+	qreal music_volume() const;
+	qreal sfx_volume() const;
+	QString voice_language() const;
+	void set_sound_controller(const std::shared_ptr<SoundController> &sound_controller);
 	void set_saves_dir(std::string dir) { this->saves_dir_ = std::move(dir); }
 	Q_INVOKABLE void openMenu();
 	Q_INVOKABLE void closeMenu();
+	Q_INVOKABLE void takeOverReplay();
+	Q_INVOKABLE void saveReplay(const QString &slot);
 	Q_INVOKABLE void toggleMenu();
 	Q_INVOKABLE void setMenuPage(const QString &page);
 	Q_INVOKABLE void refreshSaves();
+	Q_INVOKABLE QString defaultSaveName() const;
 	Q_INVOKABLE void saveGame(const QString &slotName);
+	Q_INVOKABLE void exportReplay(const QString &slotName);
 	Q_INVOKABLE void loadGame(const QString &slotName);
 	Q_INVOKABLE void setGameSpeed(qreal speed);
 	Q_INVOKABLE void toggleFogSetting();
+	Q_INVOKABLE void toggleAudioMuted();
+	Q_INVOKABLE void setMusicVolume(qreal volume);
+	Q_INVOKABLE void setSfxVolume(qreal volume);
+	Q_INVOKABLE void toggleVoiceLanguage();
+	Q_INVOKABLE void nextMusicTrack();
 	Q_INVOKABLE void quitGame() { emit quit_requested(); }
 
 signals:
+	void replay_changed();
+	void match_players_changed();
+	void replay_seats_changed();
+	void match_ai_changed();
+	void match_performance_changed();
+	void replay_view_requested(qulonglong player);
 	void selection_details_changed();
 	void production_queue_changed();
 	void cancel_queue_requested(int index);
@@ -367,10 +421,19 @@ private:
 	QString ms_stockpile_;
 	QString ms_defeat_state_{"INACTIVE"};
 	gamestate::PlayerEconomy economy;
+	QString current_age_{tr("Dark Age")};
 	int idle_villagers_{0};
 	QVariantList ranking;
 	bool chat_open_{false};
 	QVariantList chat_messages_;
+	QVariantList match_players_;
+	QVariantList replay_seats_;
+	QVariantList match_ai_;
+	QVariantMap match_performance_;
+	qulonglong replay_viewer_{0};
+	qreal replay_time_{0};
+	bool replay_active_{false};
+	bool replay_paused_{false};
 	bool menu_open_{false};
 	QString menu_page_{"main"};
 	QString menu_status_;
@@ -380,6 +443,7 @@ private:
 	std::string saves_dir_{"saves"};
 
 	std::shared_ptr<openage::gamestate::GameSimulation> sim_;
+	std::shared_ptr<SoundController> sound_controller_;
 	std::unique_ptr<openage::gamestate::ChatConsole> chat_console_;
 };
 

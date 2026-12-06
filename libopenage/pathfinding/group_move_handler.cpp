@@ -107,6 +107,13 @@ void GroupMoveHandler::invoke(
 		}
 	}
 
+	if (not groups.empty()) {
+		const coord::phys3 center_pos{coord::phys_t{cx}, coord::phys_t{cy}, coord::phys_t{0}};
+		const player_id_t marker_owner = validate_owner ? issuer : 0;
+		gstate->add_ground_marker(center_pos, false, marker_owner);
+		gstate->emit_audio_cue("ui.button_soft", center_pos, true, marker_owner);
+	}
+
 	for (const auto &[navigation, movable] : groups) {
 		// Compute the footprint-derived slot pitch from the
 		// max footprint in the selection.

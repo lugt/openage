@@ -8,6 +8,13 @@ module;
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <iomanip>
 #include <limits>
 #include <map>
@@ -56,6 +63,33 @@ std::string json_escape(std::string_view input) {
 } // namespace openage::gamestate::ai
 
 export namespace openage::gamestate::ai {
+
+/** CPU time consumed by the current thread in microseconds, when available. */
+int64_t thread_cpu_us() {
+#if defined(_WIN32)
+	FILETIME creation{}, exit{}, kernel{}, user{};
+	if (GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) {
+		const auto ticks = [](const FILETIME &time) {
+			return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime;
+		};
+		return static_cast<int64_t>((ticks(kernel) + ticks(user)) / 10);
+	}
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
+	timespec sample{};
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &sample) == 0) {
+		return static_cast<int64_t>(sample.tv_sec) * 1000000 + sample.tv_nsec / 1000;
+	}
+#endif
+	return -1;
+}
+
+int64_t elapsed_cpu_us(int64_t started) {
+	if (started < 0) {
+		return -1;
+	}
+	const auto now = thread_cpu_us();
+	return now < started ? -1 : now - started;
+}
 
 enum class PerfPhase : size_t {
 	SyncWorld = 0,
@@ -143,7 +177,10 @@ public:
 	class ScopedPhase {
 	public:
 		ScopedPhase(Telemetry &telemetry, PerfPhase phase) :
-			telemetry{telemetry}, phase{phase}, started{std::chrono::steady_clock::now()} {}
+			telemetry{telemetry},
+			phase{phase},
+			started{std::chrono::steady_clock::now()},
+			cpu_started{thread_cpu_us()} {}
 
 		ScopedPhase(const ScopedPhase &) = delete;
 		ScopedPhase &operator=(const ScopedPhase &) = delete;
@@ -151,23 +188,31 @@ public:
 		~ScopedPhase() {
 			const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
 				std::chrono::steady_clock::now() - this->started).count();
-			this->telemetry.record_phase(this->phase, elapsed);
+			this->telemetry.record_phase(this->phase, elapsed, elapsed_cpu_us(this->cpu_started));
 		}
 
 	private:
 		Telemetry &telemetry;
 		PerfPhase phase;
 		std::chrono::steady_clock::time_point started;
+		int64_t cpu_started;
 	};
 
 	Telemetry(player_id_t player, std::string strategy) :
 		player{player}, strategy{std::move(strategy)} {}
 
-	void record_phase(PerfPhase phase, int64_t us) {
-		this->phases[static_cast<size_t>(phase)].record(us);
+	void record_phase(PerfPhase phase, int64_t us, int64_t cpu_us = -1) {
+		const auto index = static_cast<size_t>(phase);
+		this->phases[index].record(us);
+		if (cpu_us >= 0) {
+			this->phase_cpu[index].record(cpu_us);
+		}
 	}
 
-	void record_invoke(int64_t us) {
+	void record_invoke(int64_t us, int64_t cpu_us = -1) {
+		if (cpu_us >= 0) {
+			this->cpu.record(cpu_us);
+		}
 		const int64_t clamped = std::max<int64_t>(0, us);
 		++this->invoke_calls;
 		this->total_invoke_us += clamped;
@@ -261,6 +306,9 @@ public:
 		    << ",\"invoke_calls\":" << this->invoke_calls
 		    << ",\"total_us\":" << this->total_invoke_us
 		    << ",\"max_us\":" << this->max_invoke_us
+		    << ",\"cpu_samples\":" << this->cpu.calls
+		    << ",\"cpu_total_us\":" << this->cpu.total_us
+		    << ",\"cpu_max_us\":" << this->cpu.max_us
 		    << ",\"visibility_hits\":" << this->visibility_hits
 		    << ",\"visibility_misses\":" << this->visibility_misses
 		    << ",\"economy_hits\":" << this->economy_hits
@@ -281,6 +329,9 @@ public:
 			    << "\"calls\":" << s.calls
 			    << ",\"total_us\":" << s.total_us
 			    << ",\"max_us\":" << s.max_us
+			    << ",\"cpu_samples\":" << this->phase_cpu[i].calls
+			    << ",\"cpu_total_us\":" << this->phase_cpu[i].total_us
+			    << ",\"cpu_max_us\":" << this->phase_cpu[i].max_us
 			    << ",\"p50_us\":" << s.percentile_upper_us(0.50)
 			    << ",\"p95_us\":" << s.percentile_upper_us(0.95)
 			    << ",\"p99_us\":" << s.percentile_upper_us(0.99) << "}";
@@ -324,6 +375,8 @@ private:
 	player_id_t player;
 	std::string strategy;
 	std::array<PhaseStats, static_cast<size_t>(PerfPhase::Count)> phases{};
+	std::array<PhaseStats, static_cast<size_t>(PerfPhase::Count)> phase_cpu{};
+	PhaseStats cpu;
 	int64_t invoke_calls = 0;
 	int64_t total_invoke_us = 0;
 	int64_t max_invoke_us = 0;

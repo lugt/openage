@@ -3,6 +3,7 @@
 #pragma once
 
 #include <chrono>
+#include <optional>
 #include <shared_mutex>
 
 #include "time/time.h"
@@ -56,6 +57,9 @@ public:
 	 * @return Time passed (in seconds).
 	 */
 	time::time_t get_time();
+
+	/** Clamp the simulation clock at the end of playback until takeover. */
+	void set_replay_end(std::optional<time::time_t> end);
 
 	/**
 	 * Get the current simulation time without speed adjustments.
@@ -137,6 +141,7 @@ private:
 	 * Stores how much time has passed inside the simulation (in milliseconds).
 	 */
 	time::time_t sim_time;
+	std::optional<time::time_t> replay_end;
 
 	/**
 	 * Stores how much time has passed inside the simulation (in milliseconds)

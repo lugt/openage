@@ -47,3 +47,10 @@ def engine_demo(list argv):
 
     with nogil:
         engine_demo_c(engine_test_id, root_cpp)
+
+
+def wallace_mission4_gather_demo(list argv):
+    """
+    Runs the Wallace Mission 4 live-window automated gathering demo.
+    """
+    engine_demo(["3"] + argv)

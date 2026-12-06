@@ -39,6 +39,9 @@ almost idiot-proof!
 
 Modes can be selected manually by appending the `bin/run` prompt with the mode name.
 
+Use `bin/run dump-save FILE.oasave` to print a native save as text.
+From the save file's directory, invoke `bin/run` through its relative or absolute path.
+
 ### `game`
 
 ```
@@ -64,6 +67,48 @@ This run mode is supposed to start a main menu or launcher which allows configur
 game. Neither of these are implemented at the moment, so `main` just does the same
 thing as `game`.
 
+
+#### Match data
+
+Open **Match data** in the game HUD to see player statistics and simulation and AI timings while playing.
+In the AI performance tab, select an AI row to inspect its phase-level timings.
+
+#### Native replays
+
+Start a game with `--record-replay FILE.oareplay` and quit from the game menu to write the recording.
+During recording, open **Esc → Save Game Replay As** to export the completed portion to the save directory and continue recording.
+In-game save and replay filenames default to the scenario, non-Gaia player count, and elapsed simulation time as hours, minutes, and seconds.
+An existing filename gets a numeric suffix.
+To watch it, pass `--play-replay FILE.oareplay`.
+The recording supplies the original scenario and AI profiles.
+Use the same converted modpacks as for the original game.
+
+```sh
+bin/run main --no-prompts --scenario --record-replay game.oareplay
+bin/run main --no-prompts --play-replay game.oareplay
+bin/run main --no-prompts --play-replay game.oareplay --headless
+bin/run main --no-prompts --play-replay game.oareplay --headless --takeover-at 30 --replay-save at-30.oasave
+bin/run main --no-prompts --scenario --load-save at-30.oasave
+bin/run main --no-prompts --play-replay game.oareplay --replay-player 0 --takeover-at 30
+```
+
+While watching, select a player in the upper-right **Seat** menu to see their viewpoint.
+Choose **Take over seat** to leave replay mode and play that seat, or **Save snapshot** to export the current state.
+Open **Match data** to compare players or inspect AI and simulation timings.
+`--replay-player` chooses the initial viewpoint and automatic takeover seat by ID, with player 0 as the default.
+`--takeover-at` takes over automatically at the specified number of game seconds.
+Use `--takeover-ai-config FILE.json` with playback to assign other seats to AI on takeover.
+The file uses the `players` array from the [AI configuration](code/game_simulation/ai.md).
+Other original AI controllers continue unless the human or a replacement profile takes their seat.
+
+The Save / Load menu can export the current state to a native save under the same conditions as a live game.
+In headless mode, `--replay-save` exports the state reached at `--takeover-at`, or the final state when no time is given.
+Use `--load-save FILE.oasave` to continue from a save when starting the game.
+Pass the same scenario and player setup used to start the original game.
+For a game that started without a scenario, omit `--scenario`.
+Use `--save-player ID` to control another seat, with player 0 as the default.
+Use replay takeover to preserve pending simulation events in memory.
+Console commands, fog overrides, and loading saves are disabled during recording and playback.
 
 ### `test`
 

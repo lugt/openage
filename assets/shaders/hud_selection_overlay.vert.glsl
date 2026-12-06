@@ -18,9 +18,9 @@ uniform bool overlay_bar;
 void main() {
     shape_position = v_position;
     if (overlay_bar) {
-        float bar_width = clamp(28.0 * inv_zoom * max(1.0, half_size.x), 22.0, 76.0);
+        float bar_width = clamp(32.0 * inv_zoom * max(1.0, half_size.x), 26.0, 84.0);
         vec2 offset = vec2(v_position.x * bar_width,
-                           v_position.y * 6.0 + 2.0 * (sprite_top * inv_zoom + 7.0));
+                           v_position.y * 7.0 + 2.0 * (sprite_top * inv_zoom + 8.0));
         gl_Position = proj * view * vec4(obj_world_position, 1.0);
         gl_Position.xy += offset * inv_viewport_size * gl_Position.w;
     }

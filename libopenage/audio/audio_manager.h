@@ -3,6 +3,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -14,9 +15,10 @@
 #include "resource_def.h"
 #include "sound.h"
 
-Q_FORWARD_DECLARE_OBJC_CLASS(QAudioDevice);
-Q_FORWARD_DECLARE_OBJC_CLASS(QAudioFormat);
-Q_FORWARD_DECLARE_OBJC_CLASS(QAudioSink);
+class QAudioDevice;
+class QAudioFormat;
+class QAudioSink;
+class QIODevice;
 
 namespace openage {
 
@@ -38,7 +40,7 @@ public:
 	 * Initializes the audio manager with the given device name.
 	 * If the name is empty, the default device is used.
 	 */
-	AudioManager(const std::shared_ptr<job::JobManager> &job_manager,
+	AudioManager(const std::shared_ptr<job::JobManager> &job_manager = nullptr,
 	             const std::string &device_name = "");
 
 	~AudioManager();
@@ -56,12 +58,50 @@ public:
 	void load_resources(const std::vector<resource_def> &sound_files);
 
 	/**
+	 * Loads a single audio resource if not already loaded.
+	 */
+	void load_resource(const resource_def &sound_file);
+
+	/**
+	 * Returns true if the given resource has been loaded.
+	 */
+	bool has_resource(category_t category, int id) const;
+
+	/**
 	 * Returns a sound object with the given category and the given id. If no
 	 * such sound exists an Error will be thrown.
 	 * @param category the sound's category
 	 * @param id the sound's id
 	 */
 	Sound get_sound(category_t category, int id);
+
+	/**
+	 * Stop all currently playing sounds in the given category.
+	 */
+	void stop_category(category_t category);
+
+	/**
+	 * Returns the number of currently playing sounds in the given category.
+	 */
+	size_t active_sound_count(category_t category) const;
+
+	/**
+	 * Set/get master output volume in [0.0, 1.0].
+	 */
+	void set_master_volume(float volume);
+	float get_master_volume() const;
+
+	/**
+	 * Set/get per-category volume in [0.0, 1.0].
+	 */
+	void set_category_volume(category_t category, float volume);
+	float get_category_volume(category_t category) const;
+
+	/**
+	 * Set/get global mute state.
+	 */
+	void set_muted(bool muted);
+	bool is_muted() const;
 
 	/**
 	 * Called from the audio system once to request new data.
@@ -134,9 +174,24 @@ private:
 	std::shared_ptr<QAudioSink> audio_sink;
 
 	/**
+	 * Pull-mode QIODevice feeding mixed PCM to QAudioSink.
+	 */
+	std::unique_ptr<QIODevice> stream_device;
+
+	/**
 	 * Buffer used for mixing audio to one stream.
 	 */
-	std::unique_ptr<int32_t[]> mix_buffer;
+	std::vector<int32_t> mix_buffer;
+
+	/**
+	 * Guards playing_sounds, resources, and volume/mute state across
+	 * the presenter thread and the Qt audio callback thread.
+	 */
+	mutable std::mutex mutex;
+
+	int32_t master_volume;
+	bool muted;
+	std::unordered_map<category_t, int32_t> category_volumes;
 
 	std::unordered_map<std::tuple<category_t, int>, std::shared_ptr<Resource>> resources;
 

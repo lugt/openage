@@ -42,7 +42,7 @@ std::string dump_objc_exception();
 
 // Non-Apple platforms have no Objective-C runtime; provide inline no-op stubs
 // so handlers.cpp (which calls these unconditionally) links without the
-// objc_exception.mm translation unit (which is only compiled under if(APPLE)
+// objc_exception.mm translation unit (which is only compiled on Apple platforms
 // in error/CMakeLists.txt).
 
 inline void install_objc_exception_tracker() {}

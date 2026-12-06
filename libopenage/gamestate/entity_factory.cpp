@@ -490,10 +490,9 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 					gatherer_limit = limit;
 				}
 			}
-			entity->resource_spot = GameEntity::ResourceSpot{
+			entity->resource_spot.emplace(
 				spot.get_name(), resource_fqon,
-				spot.get_int("ResourceSpot.starting_amount"), animal, is_tree, false, gatherer_limit,
-			};
+				spot.get_int("ResourceSpot.starting_amount"), animal, is_tree, gatherer_limit);
 		}
 		else if (ability_obj.extends("engine.ability.type.DropSite")) {
 			for (const auto &entry : ability_obj.get_set("DropSite.accepts_from")) {

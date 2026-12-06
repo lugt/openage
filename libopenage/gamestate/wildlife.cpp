@@ -59,6 +59,7 @@ struct Person {
 	entity_id_t id;
 	coord::phys3 position;
 	bool villager;
+	player_id_t owner;
 };
 
 using Cell = std::pair<int64_t, int64_t>;
@@ -113,6 +114,7 @@ public:
 		const auto game = std::static_pointer_cast<GameState>(state);
 		Neighbors people;
 		std::map<entity_id_t, std::shared_ptr<GameEntity>> animals;
+		std::vector<std::shared_ptr<GameEntity>> herdables;
 		for (const auto &[id, entity] : game->get_game_entities()) {
 			if (entity->is_dead() or not entity->has_component(component_t::MOVE)) {
 				continue;
@@ -122,15 +124,71 @@ public:
 			if (not owner or not position) {
 				continue;
 			}
+			const auto pid = owner->get_owners().get(at);
 			const auto profile = this->profiles.find(entity->definition);
-			if (game->get_player(owner->get_owners().get(at))->is_gaia) {
+			const bool is_sheep = entity->definition.find("Sheep") != std::string::npos
+			                   or entity->definition.ends_with("594");
+			if (profile != this->profiles.end() and profile->second.kind == "herdable" and is_sheep) {
+				herdables.push_back(entity);
+			}
+			if (game->get_player(pid)->is_gaia) {
 				if (profile != this->profiles.end()) {
 					animals.emplace(id, entity);
 				}
 			}
 			else if (profile == this->profiles.end()) {
 				const auto point = position->get_positions().get(at);
-				people[cell(point)].push_back({id, point, entity->construct_ability.has_value()});
+				people[cell(point)].push_back({id, point, entity->construct_ability.has_value(), pid});
+			}
+		}
+		// Convert herdable animals (e.g. sheep) when a friendly unit approaches, or
+		// when an enemy unit comes closer than any unit of the current owner.
+		const coord::phys_t convert_range{3};
+		const auto convert_range_sq = convert_range * convert_range;
+		for (const auto &sheep : herdables) {
+			const auto sheep_pos_comp = sheep->try_get_component_as<component::Position>(component_t::POSITION);
+			const auto sheep_own = sheep->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
+			if (not sheep_pos_comp or not sheep_own) {
+				continue;
+			}
+			const auto spoint = sheep_pos_comp->get_positions().get(at);
+			const auto cur_owner = sheep_own->get_owners().get(at);
+			const bool cur_is_gaia = game->get_player(cur_owner)->is_gaia;
+			std::optional<coord::phys_t> cur_best_dist;
+			std::optional<Person> best_other;
+			std::optional<coord::phys_t> best_other_dist;
+			const auto [cx, cy] = cell(spoint);
+			for (auto i = cx - 1; i <= cx + 1; ++i) {
+				for (auto j = cy - 1; j <= cy + 1; ++j) {
+					const auto found = people.find({i, j});
+					if (found == people.end()) {
+						continue;
+					}
+					for (const auto &person : found->second) {
+						const auto d = distance(spoint, person.position);
+						if (d > convert_range_sq) {
+							continue;
+						}
+						if (not cur_is_gaia and person.owner == cur_owner) {
+							if (not cur_best_dist or d < *cur_best_dist) {
+								cur_best_dist = d;
+							}
+						}
+						else if (person.owner != cur_owner) {
+							if (not best_other_dist or d < *best_other_dist
+							    or (d == *best_other_dist and person.id < best_other->id)) {
+								best_other_dist = d;
+								best_other = person;
+							}
+						}
+					}
+				}
+			}
+			if (best_other and (cur_is_gaia or not cur_best_dist or *best_other_dist < *cur_best_dist)) {
+				sheep_own->set_owner(at, best_other->owner);
+				system::Move::halt(sheep, game, at);
+				game->emit_audio_cue("ui.animal_found", spoint, true, best_other->owner);
+				animals.erase(sheep->get_id());
 			}
 		}
 		std::erase_if(this->memory, [&](const auto &entry) { return not animals.contains(entry.first); });
@@ -171,7 +229,11 @@ public:
 					continue;
 				}
 			}
-			const auto threat = profile.kind == "prey" or profile.kind == "herdable" ? nearest(people, point, coord::phys_t{4}, false) : std::nullopt;
+			const bool is_sheep = entity->definition.find("Sheep") != std::string::npos
+			                   or entity->definition.ends_with("594");
+			const auto threat = (profile.kind == "prey" or (profile.kind == "herdable" and not is_sheep))
+			                        ? nearest(people, point, coord::phys_t{4}, false)
+			                        : std::nullopt;
 			if (at < memory.next and (not threat or at < memory.flee_again)) {
 				continue;
 			}

@@ -49,7 +49,8 @@ void DragSelectHandler::invoke(openage::event::EventLoop & /* loop */,
 	std::optional<entity_id_t> picked;
 	float closest = std::numeric_limits<float>::infinity();
 	for (const auto &[id, entity] : gstate->get_game_entities()) {
-		if (entity->is_dead() or entity->is_embarked()
+		const bool alive = not entity->is_dead();
+		if ((not alive and (not point or not entity->is_harvestable_carcass())) or entity->is_embarked()
 		    or not entity->has_component(component::component_t::SELECTABLE)
 		    or not gstate->can_see(controlled_id, id)) {
 			continue;
@@ -65,7 +66,7 @@ void DragSelectHandler::invoke(openage::event::EventLoop & /* loop */,
 		const bool own = ownership and ownership->get_owners().get(time) == controlled_id;
 
 		if (point) {
-			if (same_type and own and screen.cwiseAbs().maxCoeff() <= 1
+			if (alive and same_type and own and screen.cwiseAbs().maxCoeff() <= 1
 			    and screen.y() >= params.get("screen_bottom", -1.0f)) {
 				on_screen.push_back(id);
 			}
@@ -111,8 +112,11 @@ void DragSelectHandler::invoke(openage::event::EventLoop & /* loop */,
 		if (previous) {
 			auto existing = previous();
 			std::erase_if(existing, [&](auto id) {
-				return not gstate->has_game_entity(id) or gstate->get_game_entity(id)->is_dead()
-				    or not gstate->can_see(controlled_id, id);
+				if (not gstate->has_game_entity(id) or not gstate->can_see(controlled_id, id)) {
+					return true;
+				}
+				const auto entity = gstate->get_game_entity(id);
+				return entity->is_dead() and not entity->is_harvestable_carcass();
 			});
 			if (not existing.empty()) {
 				const bool buildings = is_building(existing.front());

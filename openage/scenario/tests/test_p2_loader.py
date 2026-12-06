@@ -49,7 +49,6 @@ from openage.scenario.ir import (
     VictoryDefinition,
 )
 from openage.scenario.loader import (
-    LoadedScenario,
     LoadError,
     LoadStep,
     load_scenario,

@@ -122,13 +122,19 @@ void HudRenderStage::update() {
 			auto ring = this->selection_shader->new_uniform_input(
 				"obj_world_position", quad.world_center, "half_size", half_size,
 				"health_color", quad.health_color, "overlay_bar", false,
+				"is_building", quad.is_building,
+				"overlay_kind", quad.overlay_kind,
+				"marker_progress", quad.marker_progress,
 				"health_fraction", quad.health_fraction, "sprite_top", quad.sprite_top);
 			this->selection_ring_render_pass->add_renderables(Renderable{ring, this->selection_geometry, true, false});
 		}
-		if (this->selection_render_pass and quad.health_fraction >= 0.0f) {
+		if (this->selection_render_pass and quad.overlay_kind == 0 and quad.health_fraction >= 0.0f) {
 			auto bar = this->selection_shader->new_uniform_input(
 				"obj_world_position", quad.world_center, "half_size", half_size,
 				"health_color", quad.health_color, "overlay_bar", true,
+				"is_building", quad.is_building,
+				"overlay_kind", quad.overlay_kind,
+				"marker_progress", quad.marker_progress,
 				"health_fraction", quad.health_fraction, "sprite_top", quad.sprite_top);
 			this->selection_render_pass->add_renderables(Renderable{bar, this->selection_geometry, true, false});
 		}

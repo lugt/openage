@@ -7,6 +7,7 @@
 
 #include "audio_manager.h"
 #include "resource.h"
+#include "../error/error.h"
 
 namespace openage::audio {
 
@@ -129,29 +130,40 @@ int SoundImpl::get_id() const {
 }
 
 
-bool SoundImpl::mix_audio(int32_t *stream, int length) {
+bool SoundImpl::mix_audio(int32_t *stream, int length, int32_t gain_scale) {
+	ENSURE(stream != nullptr, "SoundImpl::mix_audio called with null stream");
+	ENSURE(length >= 0, "SoundImpl::mix_audio called with negative length");
+
 	size_t stream_index = 0;
+	int32_t effective_volume = (this->volume * gain_scale) >> 8;
+
 	while (length > 0) {
 		// fetch the raw audio from the underlying resource
-		auto chunk = resource->get_data(offset, length);
+		auto chunk = resource->get_data(offset, static_cast<size_t>(length));
 
 		if (chunk.length == 0) {
-			if (this->looping) {
-				offset = 0;
-			} else {
+			if (this->looping and this->offset > 0) {
+				this->offset = 0;
+				continue;
+			}
+			else {
 				this->playing = false;
 				return true;
 			}
-		} else if (chunk.data == nullptr) {
+		}
+		else if (chunk.data == nullptr) {
 			return false;
 		}
 
+		ENSURE(chunk.length <= static_cast<size_t>(length),
+		       "SoundImpl::mix_audio received chunk larger than requested length");
+
 		for (size_t i = 0; i < chunk.length; i++) {
-			stream[i+stream_index] += this->volume * chunk.data[i];
+			stream[i + stream_index] += effective_volume * chunk.data[i];
 		}
 
 		this->offset += chunk.length;
-		length -= chunk.length;
+		length -= static_cast<int>(chunk.length);
 		stream_index += chunk.length;
 	}
 

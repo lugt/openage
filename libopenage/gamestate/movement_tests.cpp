@@ -364,9 +364,7 @@ void tree_felling_and_wood_techs() {
 	auto directory = std::make_shared<util::fslike::Directory>(config::buildsystem_sourcefile_dir);
 	const auto root = directory->root();
 	auto simulation = std::make_shared<GameSimulation>(
-		root, std::make_shared<cvar::CVarManager>(root), std::make_shared<time::TimeLoop>(),
-		"ww_mvp.campaign.william_wallace.mission_01.PlayerSetup",
-		"ww_mvp.campaign.william_wallace.mission_01.Mission");
+		root, std::make_shared<cvar::CVarManager>(root), std::make_shared<time::TimeLoop>());
 	simulation->set_modpacks({"de2_base", "ww_mvp"});
 	simulation->initialize();
 	const auto state = simulation->get_game()->get_state();
@@ -522,7 +520,7 @@ void work_approach_front_distance_and_slots() {
 	}
 }
 
-/** Gatherers automatically switch to newly completed drop-off buildings after each harvest. */
+/** Work transfers finite resources to cargo before depositing at a completed drop site. */
 void dynamic_dropoff_selection() {
 	auto directory = std::make_shared<util::fslike::Directory>(config::buildsystem_sourcefile_dir);
 	const auto root = directory->root();
@@ -553,9 +551,17 @@ void dynamic_dropoff_selection() {
 	auto tree = spawn_at("de2_base.data.game_entity.generic.oak_tree.oak_tree.OakTree", coord::tile{15, 5}.to_phys3_center());
 	tree->resource_spot->felled = true; // Focus directly on drop-off selection.
 	auto worker = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager", coord::tile{14, 5}.to_phys3_center());
+	const auto gather = worker->try_get_component_as<component::Gather>(component::component_t::GATHER);
+	auto mine = spawn_at("de2_base.data.game_entity.generic.gold_mine.gold_mine.GoldMine", coord::tile{5, 12}.to_phys3_center());
+	const auto gold = mine->resource_spot->resource;
+	mine->resource_spot->remaining = 3;
+	auto miner_a = spawn_at(worker->definition, coord::tile{4, 12}.to_phys3_center());
+	auto miner_b = spawn_at(worker->definition, coord::tile{5, 11}.to_phys3_center());
+	const auto miner_a_gather = miner_a->try_get_component_as<component::Gather>(component::component_t::GATHER);
+	const auto miner_b_gather = miner_b->try_get_component_as<component::Gather>(component::component_t::GATHER);
 
 	std::map<entity_id_t, component::FootprintBounds> static_obs;
-	for (const auto &ent : {tc, camp, tree}) {
+	for (const auto &ent : {tc, camp, tree, mine}) {
 		const auto pos = ent->try_get_component_as<component::Position>(component::component_t::POSITION)->get_positions().get(0);
 		auto fp = ent->footprint();
 		fp.set_is_static(true);
@@ -568,16 +574,39 @@ void dynamic_dropoff_selection() {
 
 	const nyan::fqon_t wood = "de2_base.data.util.resource.types.Wood";
 	const auto wood_before = state->get_player(0)->get_resource(wood);
+	const auto tree_before = tree->resource_spot->remaining.load();
+	const auto gold_before = state->get_player(0)->get_resource(gold);
 	loop->create_event("game.send_command", commander, state, time::time_t::zero(), {
 		{"type", component::command::command_t::GATHER},
 		{"target_id", tree->get_id()},
 		{"entity_ids", std::vector<entity_id_t>{worker->get_id()}},
 	});
+	loop->create_event("game.send_command", commander, state, time::time_t::zero(), {
+		{"type", component::command::command_t::GATHER},
+		{"target_id", mine->get_id()},
+		{"entity_ids", std::vector<entity_id_t>{miner_a->get_id(), miner_b->get_id()}},
+	});
+
+	loop->reach_time(time::time_t::from_double(4.0), state);
+	const auto first_load = gather->get_cargo();
+	TESTEQUALS(first_load.amount, 1);
+	TESTEQUALS(first_load.resource, wood);
+	TESTEQUALS(tree->resource_spot->remaining.load() + first_load.amount, tree_before);
+	TESTEQUALS(state->get_player(0)->get_resource(wood), wood_before);
+	TESTEQUALS(miner_a_gather->get_cargo().amount, 1);
+	TESTEQUALS(miner_b_gather->get_cargo().amount, 1);
+	TESTEQUALS(mine->resource_spot->remaining.load(), 1);
+	TESTEQUALS(state->get_player(0)->get_resource(gold), gold_before);
 
 	// First harvest finishes ~25.6s; unfinished LumberCamp must be skipped in favor of TC.
 	// Round-trip to TC at x=3.5 takes ~45s total, so by t=65s the villager has delivered 10 wood.
 	loop->reach_time(time::time_t::from_double(65.0), state);
 	TESTEQUALS(state->get_player(0)->get_resource(wood), wood_before + 10);
+	TESTEQUALS(state->has_game_entity(mine->get_id()), false);
+	TESTEQUALS(mine->resource_spot->remaining.load(), 0);
+	TESTEQUALS(miner_a_gather->get_cargo().amount, 0);
+	TESTEQUALS(miner_b_gather->get_cargo().amount, 0);
+	TESTEQUALS(state->get_player(0)->get_resource(gold), gold_before + 3);
 
 	// Complete the LumberCamp at t=65s; the next harvest cycle should deliver much faster to the camp.
 	loop->create_event("game.construction", commander, state, time::time_t::from_double(65.0), {
@@ -585,6 +614,182 @@ void dynamic_dropoff_selection() {
 	});
 	loop->reach_time(time::time_t::from_double(108.0), state);
 	TESTEQUALS(state->get_player(0)->get_resource(wood) >= wood_before + 20, true);
+
+	auto bush = spawn_at("de2_base.data.game_entity.generic.berry_bush.berry_bush.BerryBush", coord::tile{5, 12}.to_phys3_center());
+	const auto food = bush->resource_spot->resource;
+	const auto food_before = state->get_player(0)->get_resource(food);
+	const auto bush_before = bush->resource_spot->remaining.load();
+	miner_a->try_get_component_as<component::Position>(component::component_t::POSITION)
+		->set_position(time::time_t{109}, coord::tile{4, 12}.to_phys3_center());
+	loop->create_event("game.send_command", commander, state, time::time_t{109}, {
+		{"type", component::command::command_t::GATHER},
+		{"target_id", bush->get_id()},
+		{"entity_ids", std::vector<entity_id_t>{miner_a->get_id()}},
+	});
+	loop->create_event("game.send_command", commander, state, time::time_t{114}, {
+		{"type", component::command::command_t::IDLE},
+		{"entity_ids", std::vector<entity_id_t>{miner_a->get_id()}},
+	});
+	loop->reach_time(time::time_t{120}, state);
+	TESTEQUALS(miner_a_gather->get_cargo().amount, 1);
+	TESTEQUALS(bush->resource_spot->remaining.load(), bush_before - 1);
+	TESTEQUALS(state->get_player(0)->get_resource(food), food_before);
+
+	loop->create_event("game.send_command", commander, state, time::time_t{121}, {
+		{"type", component::command::command_t::GATHER},
+		{"manual_depot", tc->get_id()},
+		{"entity_ids", std::vector<entity_id_t>{miner_a->get_id()}},
+	});
+	loop->reach_time(time::time_t{150}, state);
+	TESTEQUALS(miner_a_gather->get_cargo().amount, 0);
+	TESTEQUALS(bush->resource_spot->remaining.load(), bush_before - 1);
+	TESTEQUALS(state->get_player(0)->get_resource(food), food_before + 1);
+
+	auto sheep = spawn_at("de2_base.data.game_entity.generic.sheep.sheep.Sheep", coord::tile{5, 7}.to_phys3_center());
+	sheep->resource_spot->remaining = 2;
+	auto shepherd = spawn_at(worker->definition, coord::tile{5, 7}.to_phys3_center() + coord::phys3_delta{-0.5, 0, 0});
+	loop->create_event("game.send_command", commander, state, time::time_t{151}, {
+		{"type", component::command::command_t::GATHER},
+		{"target_id", sheep->get_id()},
+		{"entity_ids", std::vector<entity_id_t>{shepherd->get_id()}},
+	});
+	auto slain_at = time::time_t{151};
+	while (not sheep->is_dead() and slain_at < time::time_t{170}) {
+		slain_at += time::time_t{1};
+		loop->reach_time(slain_at, state);
+	}
+	TESTEQUALS(sheep->is_harvestable_carcass(), true);
+	TESTEQUALS(sheep->resource_spot->remaining.load(), 2);
+	state->update_visibility_for_player(0, slain_at);
+	std::vector<entity_id_t> clicked;
+	loop->create_event("game.drag_select", commander, state, slain_at, {
+		{"point_select", true},
+		{"sprite_pick", std::optional{static_cast<uint32_t>(sheep->get_id())}},
+		{"select_cb", std::function<void(std::vector<entity_id_t>)>{[&](auto ids) { clicked = std::move(ids); }}},
+	});
+	loop->reach_time(slain_at, state);
+	TESTEQUALS(clicked.size(), 1);
+	TESTEQUALS(clicked.front(), sheep->get_id());
+	loop->reach_time(time::time_t{210}, state);
+	TESTEQUALS(state->has_game_entity(sheep->get_id()), false);
+	TESTEQUALS(state->get_player(0)->get_resource(food), food_before + 3);
+}
+
+/** Adjacent resources with no walkable gap skip blocked interior slots and support simultaneous multi-villager gathering. */
+void adjacent_resource_gather_slots() {
+	auto directory = std::make_shared<util::fslike::Directory>(config::buildsystem_sourcefile_dir);
+	const auto root = directory->root();
+	auto simulation = std::make_shared<GameSimulation>(
+		root, std::make_shared<cvar::CVarManager>(root), std::make_shared<time::TimeLoop>());
+	simulation->set_modpacks({"de2_base", "ww_mvp"});
+	simulation->initialize();
+	const auto state = simulation->get_game()->get_state();
+	const auto loop = simulation->get_event_loop();
+	const auto commander = simulation->get_commander();
+	const auto factory = simulation->get_entity_factory();
+	auto [map, occ] = install_open_grass_map(state, 24, 16);
+
+	auto spawn_at = [&](const nyan::fqon_t &fqon, const coord::phys3 &pos) {
+		auto ent = factory->add_game_entity(loop, state, 0, fqon);
+		ent->try_get_component_as<component::Position>(component::component_t::POSITION)->set_position(0, pos);
+		ent->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)->set_owner(0, 0);
+		state->add_game_entity(ent);
+		return ent;
+	};
+
+	auto tc = spawn_at("de2_base.data.game_entity.generic.town_center.town_center.TownCenter", coord::tile{3, 8}.to_phys3());
+	tc->try_get_component_as<component::Build>(component::component_t::BUILD)->set_progress(100);
+	const coord::phys3 sheep_a_pos{coord::phys_t{10.0}, coord::phys_t{8.0}, 0};
+	const coord::phys3 sheep_b_pos{coord::phys_t{10.65}, coord::phys_t{8.0}, 0};
+	auto sheep_a = spawn_at("de2_base.data.game_entity.generic.sheep.sheep.Sheep", sheep_a_pos);
+	auto sheep_b = spawn_at("de2_base.data.game_entity.generic.sheep.sheep.Sheep", sheep_b_pos);
+
+	const coord::phys3 bush_a_pos = coord::tile{6, 12}.to_phys3_center();
+	const coord::phys3 bush_b_pos = coord::tile{7, 12}.to_phys3_center();
+	auto bush_a = spawn_at("de2_base.data.game_entity.generic.berry_bush.berry_bush.BerryBush", bush_a_pos);
+	auto bush_b = spawn_at("de2_base.data.game_entity.generic.berry_bush.berry_bush.BerryBush", bush_b_pos);
+	bush_a->resource_spot->remaining = 3;
+	bush_b->resource_spot->remaining = 20;
+
+	std::map<entity_id_t, component::FootprintBounds> static_obs;
+	for (const auto &ent : {tc, sheep_a, sheep_b, bush_a, bush_b}) {
+		const auto pos = ent->try_get_component_as<component::Position>(component::component_t::POSITION)->get_positions().get(0);
+		auto fp = ent->footprint();
+		fp.set_is_static(true);
+		fp.set_center(pos.ne.to_double(), pos.se.to_double());
+		ent->set_footprint(fp);
+		occ->occupy(ent->get_id(), fp.bounds(), true);
+		static_obs.emplace(ent->get_id(), fp.bounds());
+	}
+	map->set_terrain_navigation(occ, static_obs);
+
+	// 1. Five villagers targeting sheep_a when sheep_b touches its east edge (0.05 gap):
+	//    all 5 must skip blocked interior slots and land in non-overlapping tight slots.
+	std::vector<coord::phys3> reserved_single;
+	for (int i = 0; i < 5; ++i) {
+		auto v = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+		                  coord::phys3{coord::phys_t{8.0}, coord::phys_t{6.5 + i * 0.75}, 0});
+		const auto from = v->try_get_component_as<component::Position>(component::component_t::POSITION)->get_positions().get(0);
+		const auto route = pathfinding::plan_work_route(*map, *v, from, *sheep_a, sheep_a_pos, false, reserved_single);
+		TESTEQUALS(route.empty(), false);
+		TESTEQUALS(pathfinding::is_within_work_reach(*v, route.back(), *sheep_a, sheep_a_pos), true);
+		for (const auto &prev : reserved_single) {
+			const double d = std::hypot((route.back().ne - prev.ne).to_double(), (route.back().se - prev.se).to_double());
+			TESTEQUALS(d >= 0.35, true);
+		}
+		reserved_single.push_back(route.back());
+	}
+
+	// 2. Three villagers targeting sheep_a + three targeting adjacent sheep_b simultaneously:
+	//    shared reservations prevent cross-target slot collisions.
+	std::vector<coord::phys3> reserved_dual;
+	for (int i = 0; i < 6; ++i) {
+		const bool target_b = (i % 2 == 1);
+		const auto &target_ent = target_b ? sheep_b : sheep_a;
+		const auto &target_pos = target_b ? sheep_b_pos : sheep_a_pos;
+		auto v = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+		                  coord::phys3{coord::phys_t{10.0 + (target_b ? 1.5 : -1.5)}, coord::phys_t{6.0 + (i / 2) * 1.5}, 0});
+		const auto from = v->try_get_component_as<component::Position>(component::component_t::POSITION)->get_positions().get(0);
+		const auto route = pathfinding::plan_work_route(*map, *v, from, *target_ent, target_pos, false, reserved_dual);
+		TESTEQUALS(route.empty(), false);
+		TESTEQUALS(pathfinding::is_within_work_reach(*v, route.back(), *target_ent, target_pos), true);
+		for (const auto &prev : reserved_dual) {
+			const double d = std::hypot((route.back().ne - prev.ne).to_double(), (route.back().se - prev.se).to_double());
+			TESTEQUALS(d >= 0.35, true);
+		}
+		reserved_dual.push_back(route.back());
+	}
+
+	// 3. Simultaneous live gathering of two touching BerryBushes: bush_a depletes, villagers
+	//    switch to adjacent bush_b / deposit food without getting stuck in the blocked gap.
+	const nyan::fqon_t food = "de2_base.data.util.resource.types.Food";
+	const auto food_before = state->get_player(0)->get_resource(food);
+	std::vector<entity_id_t> group_a;
+	std::vector<entity_id_t> group_b;
+	for (int i = 0; i < 4; ++i) {
+		auto v = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+		                  coord::phys3{coord::phys_t{5.5 + i * 0.8}, coord::phys_t{10.8}, 0});
+		if (i < 2) {
+			group_a.push_back(v->get_id());
+		}
+		else {
+			group_b.push_back(v->get_id());
+		}
+	}
+	loop->create_event("game.send_command", commander, state, time::time_t::zero(), {
+		{"type", component::command::command_t::GATHER},
+		{"target_id", bush_a->get_id()},
+		{"entity_ids", group_a},
+	});
+	loop->create_event("game.send_command", commander, state, time::time_t::zero(), {
+		{"type", component::command::command_t::GATHER},
+		{"target_id", bush_b->get_id()},
+		{"entity_ids", group_b},
+	});
+	loop->reach_time(time::time_t{150}, state);
+	TESTEQUALS(state->has_game_entity(bush_a->get_id()), false);
+	TESTEQUALS(bush_b->resource_spot->remaining.load() < 20, true);
+	TESTEQUALS(state->get_player(0)->get_resource(food) >= food_before + 6, true);
 }
 
 } // namespace openage::gamestate::tests

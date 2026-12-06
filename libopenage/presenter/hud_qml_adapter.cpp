@@ -1,8 +1,10 @@
 // Copyright 2026 the openage authors. See copying.md for legal info.
 
 #include "presenter/hud_qml_adapter.h"
+#include "presenter/sound_controller.h"
 
 #include "error/error.h"
+#include "event/event_loop.h"
 #include "gamestate/chat_console.h"
 #include "gamestate/game.h"
 #include "gamestate/game_state.h"
@@ -22,7 +24,12 @@
 #include <memory>
 #include <QBuffer>
 #include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <string>
 #include <utility>
 
@@ -31,6 +38,27 @@ import openage.gamestate.island_map;
 
 
 namespace openage::presenter {
+
+namespace {
+
+QString safe_slot_name(QString name) {
+	for (auto &ch : name) {
+		if (not ch.isLetterOrNumber() and ch != QLatin1Char('_') and ch != QLatin1Char('-')) {
+			ch = QLatin1Char('_');
+		}
+	}
+	return name;
+}
+
+QString available_slot(const QDir &dir, const QString &name, const QString &extension) {
+	auto candidate = name;
+	for (int suffix = 2; QFileInfo::exists(dir.filePath(candidate + extension)); ++suffix) {
+		candidate = QStringLiteral("%1-%2").arg(name).arg(suffix);
+	}
+	return candidate;
+}
+
+} // namespace
 
 
 HudQmlAdapter::HudQmlAdapter(QObject *parent) :
@@ -50,7 +78,9 @@ void HudQmlAdapter::attach(
 	// caller; the adapter must not outlive it.
 	this->sim_ = std::shared_ptr<openage::gamestate::GameSimulation>(
 		&sim, [](auto *) {});
-	this->chat_console_ = std::make_unique<gamestate::ChatConsole>(sim, 0);
+	this->chat_console_ = std::make_unique<gamestate::ChatConsole>(sim, sim.replay_player());
+	this->replay_viewer_ = sim.replay_player();
+	this->refresh_match();
 
 	model.subscribe_selection_changed(
 		[this](openage::presenter::viewmodel::SelectionSnapshot new_snap,
@@ -376,7 +406,7 @@ void HudQmlAdapter::submitChat(const QString &text) {
 		this->closeChat();
 		return;
 	}
-	const auto result = this->chat_console_->execute(text.toStdString(), 0);
+	const auto result = this->chat_console_->execute(text.toStdString(), this->sim_->replay_player());
 	QVariantList next;
 	const auto history = this->chat_console_->get_history();
 	const size_t start = history.size() > 8 ? history.size() - 8 : 0;
@@ -403,11 +433,21 @@ void HudQmlAdapter::submitChat(const QString &text) {
 	}
 	this->chat_messages_ = std::move(next);
 	emit this->chat_messages_changed();
+	if (this->sound_controller_) {
+		bool ok = false;
+		int taunt_num = text.trimmed().toInt(&ok);
+		if (ok and taunt_num >= 1 and taunt_num <= 105) {
+			this->sound_controller_->play_taunt(taunt_num);
+		}
+		else {
+			this->sound_controller_->play_ui("ui.chat", 150);
+		}
+	}
 	if (not result.response.empty()) {
 		this->set_action_status(QString::fromStdString(result.response));
 	}
 	if (this->sim_ and this->sim_->get_game() and this->sim_->get_game()->get_state()) {
-		this->refresh_economy(0);
+		this->refresh_economy(this->sim_->replay_player());
 		this->refresh_mission();
 	}
 	this->closeChat();
@@ -418,6 +458,158 @@ bool HudQmlAdapter::fog_enabled() const {
 		return not this->sim_->get_game()->get_state()->is_no_fog_cheat();
 	}
 	return true;
+}
+
+bool HudQmlAdapter::has_objectives() const {
+	return this->sim_ and this->sim_->get_trigger_runtime();
+}
+
+bool HudQmlAdapter::replay_playing() const {
+	return this->sim_ and this->sim_->is_playing_replay();
+}
+
+bool HudQmlAdapter::replay_recording() const {
+	return this->sim_ and this->sim_->records_replay();
+}
+
+qreal HudQmlAdapter::replay_duration() const {
+	return this->sim_ ? this->sim_->replay_duration().value_or(time::TIME_ZERO).to_double() : 0;
+}
+
+void HudQmlAdapter::refresh_match() {
+	if (not this->sim_ or not this->sim_->get_game()) {
+		return;
+	}
+	const bool active = this->replay_playing();
+	const bool mode_changed = this->replay_active_ != active;
+	if (mode_changed and not active and this->replay_paused_) {
+		if (not this->menu_open_) {
+			this->sim_->get_time_loop()->get_clock()->set_speed(time::speed_t::from_double(this->game_speed_));
+		}
+		this->replay_paused_ = false;
+	}
+	QVariantList rows;
+	QVariantList ai;
+	QVariantMap performance;
+	qreal at;
+	{
+		const auto loop = this->sim_->get_event_loop();
+		const auto lock = loop->lock_for_checkpoint();
+		const auto state = this->sim_->get_game()->get_state();
+		at = loop->checkpoint_time().to_double();
+		const auto stats = this->sim_->match_performance();
+		performance = {
+			{"batches", static_cast<qlonglong>(stats.batches)},
+			{"total_us", static_cast<qlonglong>(stats.elapsed_us)},
+			{"max_us", static_cast<qlonglong>(stats.peak_us)},
+			{"cpu_samples", static_cast<qlonglong>(stats.cpu_samples)},
+			{"cpu_total_us", static_cast<qlonglong>(stats.cpu_us)},
+			{"cpu_max_us", static_cast<qlonglong>(stats.cpu_peak_us)},
+		};
+		for (const auto &score : state->player_scores()) {
+			const auto p = state->get_player(score.player);
+			const auto econ = state->player_economy(score.player);
+			const auto &ledger = p->score_ledger;
+			rows.append(QVariantMap{
+				{"id", QVariant::fromValue<qulonglong>(score.player)},
+				{"name", QString::fromStdString(score.name)},
+				{"eliminated", score.eliminated},
+				{"food", static_cast<qlonglong>(econ.food)},
+				{"wood", static_cast<qlonglong>(econ.wood)},
+				{"gold", static_cast<qlonglong>(econ.gold)},
+				{"stone", static_cast<qlonglong>(econ.stone)},
+				{"army", static_cast<qlonglong>(econ.military_units)},
+				{"hp", static_cast<qlonglong>(econ.total_hp)},
+				{"buildingValue", static_cast<qlonglong>(econ.building_value)},
+				{"pop", static_cast<qlonglong>(econ.population)},
+				{"popCap", static_cast<qlonglong>(econ.population_capacity)},
+				{"techs", static_cast<qlonglong>(p->get_researched().size())},
+				{"kills", static_cast<qlonglong>(ledger.units_killed)},
+				{"deaths", static_cast<qlonglong>(ledger.units_lost)},
+				{"killedHp", static_cast<qlonglong>(ledger.killed_hp)},
+				{"score", static_cast<qlonglong>(score.total)},
+			});
+		}
+		const auto report = QByteArray::fromStdString(this->sim_->ai_perf_report());
+		ai = QJsonDocument::fromJson(report).object().value(QStringLiteral("players")).toArray().toVariantList();
+	}
+	std::ranges::sort(rows, {}, [](const QVariant &row) { return row.toMap().value("id").toULongLong(); });
+	QVariantList seats;
+	for (const auto &row : active ? rows : QVariantList{}) {
+		const auto player = row.toMap();
+		seats.append(QVariantMap{
+			{"id", player.value("id")},
+			{"name", player.value("name")},
+			{"eliminated", player.value("eliminated")},
+		});
+	}
+	const bool clock_changed = active and this->replay_time_ != at;
+	this->replay_active_ = active;
+	this->replay_time_ = at;
+	if (rows != this->match_players_) {
+		this->match_players_ = std::move(rows);
+		emit this->match_players_changed();
+	}
+	if (seats != this->replay_seats_) {
+		this->replay_seats_ = std::move(seats);
+		emit this->replay_seats_changed();
+	}
+	if (ai != this->match_ai_) {
+		this->match_ai_ = std::move(ai);
+		emit this->match_ai_changed();
+	}
+	if (performance != this->match_performance_) {
+		this->match_performance_ = std::move(performance);
+		emit this->match_performance_changed();
+	}
+	if (mode_changed or clock_changed) {
+		emit this->replay_changed();
+	}
+}
+
+void HudQmlAdapter::viewReplayPlayer(qulonglong player) {
+	if (this->replay_playing() and player != this->replay_viewer_
+	    and std::ranges::any_of(this->replay_seats_, [=](const QVariant &row) {
+		return row.toMap().value("id").toULongLong() == player;
+	})) {
+		this->replay_viewer_ = player;
+		emit this->replay_view_requested(player);
+		emit this->replay_changed();
+	}
+}
+
+void HudQmlAdapter::toggleReplayPause() {
+	if (this->replay_playing() and not this->menu_open_) {
+		this->replay_paused_ = not this->replay_paused_;
+		const auto speed = this->replay_paused_ ? 0.0 : this->game_speed_;
+		this->sim_->get_time_loop()->get_clock()->set_speed(time::speed_t::from_double(speed));
+		emit this->replay_changed();
+	}
+}
+
+void HudQmlAdapter::takeOverReplay() {
+	if (not this->replay_playing()) {
+		return;
+	}
+	if (not this->sim_->request_replay_takeover(this->replay_viewer_)) {
+		this->menu_status_ = tr("This seat is unavailable for takeover.");
+		emit this->menu_status_changed();
+		return;
+	}
+	if (this->replay_paused_) {
+		this->replay_paused_ = false;
+		if (not this->menu_open_) {
+			this->sim_->get_time_loop()->get_clock()->set_speed(time::speed_t::from_double(this->game_speed_));
+		}
+		emit this->replay_changed();
+	}
+	this->closeMenu();
+}
+
+void HudQmlAdapter::saveReplay(const QString &slot) {
+	if (this->replay_playing()) {
+		this->saveGame(slot);
+	}
 }
 
 void HudQmlAdapter::openMenu() {
@@ -447,7 +639,7 @@ void HudQmlAdapter::closeMenu() {
 		this->menu_open_ = false;
 		if (this->sim_ and this->sim_->get_time_loop() and this->sim_->get_time_loop()->get_clock()) {
 			this->sim_->get_time_loop()->get_clock()->set_speed(
-				time::speed_t::from_double(this->pre_menu_speed_ > 0.0 ? this->pre_menu_speed_ : 1.0));
+				time::speed_t::from_double(this->replay_paused_ ? 0.0 : this->pre_menu_speed_));
 		}
 		emit this->menu_open_changed();
 	}
@@ -486,20 +678,46 @@ void HudQmlAdapter::refreshSaves() {
 	emit this->save_slots_changed();
 }
 
+QString HudQmlAdapter::defaultSaveName() const {
+	const auto game = this->sim_ ? this->sim_->get_game() : nullptr;
+	if (not game) {
+		return QStringLiteral("game");
+	}
+	auto scenario = QString::fromStdString(this->sim_->get_scenario_fqon());
+	if (scenario.isEmpty()) {
+		scenario = QStringLiteral("random-map");
+	}
+	else {
+		auto parts = scenario.split(QLatin1Char('.'));
+		if (parts.size() > 1 and parts.back() == QLatin1String("Mission")) {
+			parts.removeLast();
+		}
+		scenario = parts.size() > 1
+			? parts[parts.size() - 2] + QLatin1Char('-') + parts.back()
+			: parts.back();
+	}
+	const auto loop = this->sim_->get_event_loop();
+	const auto lock = loop->lock_for_checkpoint();
+	const auto &players = game->get_state()->get_players();
+	const auto seats = std::ranges::count_if(players, [](const auto &entry) { return not entry.second->is_gaia; });
+	const auto seconds = static_cast<qint64>(loop->checkpoint_time().to_double());
+	return QStringLiteral("%1-%2p-%3-%4-%5")
+		.arg(safe_slot_name(scenario))
+		.arg(seats)
+		.arg(seconds / 3600, 2, 10, QLatin1Char('0'))
+		.arg(seconds / 60 % 60, 2, 10, QLatin1Char('0'))
+		.arg(seconds % 60, 2, 10, QLatin1Char('0'));
+}
+
 void HudQmlAdapter::saveGame(const QString &slotName) {
 	if (not this->sim_) {
 		return;
 	}
-	QString clean = slotName.trimmed();
-	if (clean.isEmpty()) {
-		clean = QStringLiteral("quicksave");
-	}
-	for (QChar &ch : clean) {
-		if (not ch.isLetterOrNumber() and ch != QLatin1Char('_') and ch != QLatin1Char('-')) {
-			ch = QLatin1Char('_');
-		}
-	}
-	const std::string path = this->saves_dir_ + "/" + clean.toStdString() + ".oasave";
+	const auto dir = QDir{QString::fromStdString(this->saves_dir_)};
+	const auto extension = QStringLiteral(".oasave");
+	const auto name = slotName.trimmed();
+	const auto clean = available_slot(dir, name.isEmpty() ? this->defaultSaveName() : safe_slot_name(name), extension);
+	const auto path = dir.filePath(clean + extension).toStdString();
 	std::string err;
 	if (gamestate::GameSaveManager::save_to_file(*this->sim_, path, &err)) {
 		this->menu_status_ = QStringLiteral("Saved: %1").arg(clean);
@@ -511,11 +729,45 @@ void HudQmlAdapter::saveGame(const QString &slotName) {
 	emit this->menu_status_changed();
 }
 
+void HudQmlAdapter::exportReplay(const QString &slotName) {
+	if (not this->replay_recording()) {
+		return;
+	}
+	auto name = slotName.trimmed();
+	const auto extension = QStringLiteral(".oareplay");
+	if (name.endsWith(extension, Qt::CaseInsensitive)) {
+		name.chop(extension.size());
+	}
+	const auto dir = QDir{QString::fromStdString(this->saves_dir_)};
+	if (not QDir{}.mkpath(dir.absolutePath())) {
+		this->menu_status_ = tr("Could not create the save directory.");
+	}
+	else {
+		name = available_slot(dir, name.isEmpty() ? this->defaultSaveName() : safe_slot_name(name), extension);
+		try {
+			this->sim_->export_replay(dir.filePath(name + extension).toStdString());
+			this->menu_status_ = tr("Replay saved: %1").arg(name + extension);
+		}
+		catch (const std::exception &ex) {
+			this->menu_status_ = tr("Replay save failed: %1").arg(QString::fromUtf8(ex.what()));
+		}
+	}
+	emit this->menu_status_changed();
+}
+
 void HudQmlAdapter::loadGame(const QString &slotName) {
 	if (not this->sim_) {
 		return;
 	}
-	const QString clean = slotName.trimmed().isEmpty() ? QStringLiteral("quicksave") : slotName.trimmed();
+	if (this->replay_playing() or this->sim_->records_replay()) {
+		this->menu_status_ = tr("Loading a save is unavailable during recording or playback.");
+		emit this->menu_status_changed();
+		return;
+	}
+	const auto clean = slotName.trimmed();
+	if (clean.isEmpty()) {
+		return;
+	}
 	const std::string path = this->saves_dir_ + "/" + clean.toStdString() + ".oasave";
 	std::string err;
 	if (gamestate::GameSaveManager::load_from_file(*this->sim_, path, &err)) {
@@ -524,7 +776,7 @@ void HudQmlAdapter::loadGame(const QString &slotName) {
 		this->ms_defeat_ = false;
 		this->ms_defeat_reason_.clear();
 		this->discovery_player_.reset();
-		this->refresh_economy(0);
+		this->refresh_economy(this->sim_->replay_player());
 		this->refresh_mission();
 		emit this->mission_changed();
 		emit this->game_loaded();
@@ -541,13 +793,16 @@ void HudQmlAdapter::setGameSpeed(qreal speed) {
 	const qreal clamped = std::clamp(speed, 0.5, 4.0);
 	this->game_speed_ = clamped;
 	this->pre_menu_speed_ = clamped;
-	if (not this->menu_open_ and this->sim_ and this->sim_->get_time_loop() and this->sim_->get_time_loop()->get_clock()) {
+	if (not this->menu_open_ and not this->replay_paused_ and this->sim_ and this->sim_->get_time_loop() and this->sim_->get_time_loop()->get_clock()) {
 		this->sim_->get_time_loop()->get_clock()->set_speed(time::speed_t::from_double(clamped));
 	}
 	emit this->settings_changed();
 }
 
 void HudQmlAdapter::toggleFogSetting() {
+	if (this->sim_ and (this->replay_playing() or this->sim_->records_replay())) {
+		return;
+	}
 	if (this->sim_ and this->sim_->get_game() and this->sim_->get_game()->get_state()) {
 		auto state = this->sim_->get_game()->get_state();
 		state->set_no_fog_cheat(not state->is_no_fog_cheat());
@@ -555,6 +810,77 @@ void HudQmlAdapter::toggleFogSetting() {
 		state->update_visibility(now);
 		emit this->settings_changed();
 	}
+}
+
+void HudQmlAdapter::set_sound_controller(const std::shared_ptr<SoundController> &sound_controller) {
+	this->sound_controller_ = sound_controller;
+	emit this->settings_changed();
+}
+
+bool HudQmlAdapter::audio_muted() const {
+	return this->sound_controller_ ? this->sound_controller_->is_muted() : false;
+}
+
+qreal HudQmlAdapter::music_volume() const {
+	return this->sound_controller_ ? static_cast<qreal>(this->sound_controller_->get_music_volume()) : 0.0;
+}
+
+qreal HudQmlAdapter::sfx_volume() const {
+	return this->sound_controller_ ? static_cast<qreal>(this->sound_controller_->get_sfx_volume()) : 0.0;
+}
+
+QString HudQmlAdapter::voice_language() const {
+	if (not this->sound_controller_) {
+		return QStringLiteral("en");
+	}
+	return QString::fromStdString(this->sound_controller_->get_voice_language());
+}
+
+void HudQmlAdapter::toggleAudioMuted() {
+	if (not this->sound_controller_) {
+		return;
+	}
+	this->sound_controller_->set_muted(not this->sound_controller_->is_muted());
+	if (not this->sound_controller_->is_muted()) {
+		this->sound_controller_->play_ui("ui.button_ui", 50);
+	}
+	emit this->settings_changed();
+}
+
+void HudQmlAdapter::setMusicVolume(qreal volume) {
+	if (not this->sound_controller_) {
+		return;
+	}
+	this->sound_controller_->set_music_volume(static_cast<float>(std::clamp(volume, 0.0, 1.0)));
+	this->sound_controller_->play_ui("ui.button_soft", 50);
+	emit this->settings_changed();
+}
+
+void HudQmlAdapter::setSfxVolume(qreal volume) {
+	if (not this->sound_controller_) {
+		return;
+	}
+	this->sound_controller_->set_sfx_volume(static_cast<float>(std::clamp(volume, 0.0, 1.0)));
+	this->sound_controller_->play_ui("ui.button_ui", 50);
+	emit this->settings_changed();
+}
+
+void HudQmlAdapter::toggleVoiceLanguage() {
+	if (not this->sound_controller_) {
+		return;
+	}
+	const std::string next = (this->sound_controller_->get_voice_language() == "en") ? "zh" : "en";
+	this->sound_controller_->set_voice_language(next);
+	this->sound_controller_->play_taunt(1);
+	emit this->settings_changed();
+}
+
+void HudQmlAdapter::nextMusicTrack() {
+	if (not this->sound_controller_) {
+		return;
+	}
+	this->sound_controller_->play_ui("ui.button_ui", 50);
+	this->sound_controller_->next_music_track();
 }
 
 void HudQmlAdapter::set_idle_villagers(int count) {
@@ -620,6 +946,20 @@ void HudQmlAdapter::refresh_economy(gamestate::player_id_t player) {
 	}
 	if (state->get_players().contains(player)) {
 		const auto &p = *state->get_player(player);
+		const auto &researched = p.get_researched();
+		auto has_age = [&](const std::string_view suffix) {
+			return std::ranges::any_of(researched, [&](const nyan::fqon_t &tech) {
+				return tech.ends_with(suffix);
+			});
+		};
+		const QString next_age = has_age(".ImperialAge") ? tr("Imperial Age")
+		                       : has_age(".CastleAge")   ? tr("Castle Age")
+		                       : has_age(".FeudalAge")   ? tr("Feudal Age")
+		                                                 : tr("Dark Age");
+		if (next_age != this->current_age_) {
+			this->current_age_ = next_age;
+			res_changed = true;
+		}
 		const auto market = state->get_market_state();
 		const int fee_pct = static_cast<int>(std::llround(gamestate::commerce::market_fee_rate(market, p) * 100.0));
 		const int tax_pct = static_cast<int>(std::llround(gamestate::commerce::tribute_tax_rate(p) * 100.0));

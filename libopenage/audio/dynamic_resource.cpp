@@ -2,6 +2,8 @@
 
 #include "dynamic_resource.h"
 
+#include <algorithm>
+
 
 #include "../job/job_manager.h"
 #include "../log/log.h"
@@ -30,41 +32,79 @@ DynamicResource::DynamicResource(AudioManager *manager,
 	preload_amount{preload_amount},
 	chunk_size{chunk_size},
 	max_chunks{max_chunks},
-	use_count{0} {}
+	use_count{0},
+	sync_chunk_index{static_cast<size_t>(-1)},
+	sync_chunk_valid{0} {
+	ENSURE(chunk_size > 0 and (chunk_size % 2) == 0,
+	       "DynamicResource chunk_size must be positive and stereo-aligned");
+}
 
 void DynamicResource::use() {
+	std::lock_guard<std::mutex> lock{this->loader_mutex};
 	// if the resource is new in use
 	bool initialize_use = (this->use_count == 0);
 	use_count += 1;
 
 	if (initialize_use) {
-		// create loading job group
-		this->loading_job_group = this->manager->get_job_manager()->create_job_group();
-
-		// create the fixed amount of chunk loading buffers
-		for (size_t i = 0; i < this->max_chunks; i++) {
-			this->decay_queue.push(
-				std::make_shared<chunk_info_t>(
-					chunk_info_t::state_t::EMPTY,
-					this->chunk_size));
-		}
-
 		// create loader
 		this->loader = DynamicLoader::create(this->path, this->format);
+
+		auto job_mgr = this->manager->get_job_manager();
+		if (job_mgr) {
+			// create loading job group
+			this->loading_job_group = job_mgr->create_job_group();
+
+			// create the fixed amount of chunk loading buffers
+			for (size_t i = 0; i < this->max_chunks; i++) {
+				this->decay_queue.push(
+					std::make_shared<chunk_info_t>(
+						chunk_info_t::state_t::EMPTY,
+						this->chunk_size));
+			}
+		}
+		else {
+			this->sync_buffer.resize(this->chunk_size, 0);
+			this->sync_chunk_index = static_cast<size_t>(-1);
+			this->sync_chunk_valid = 0;
+		}
 	}
 }
 
 void DynamicResource::stop_using() {
+	std::lock_guard<std::mutex> lock{this->loader_mutex};
 	// if the resource is not used anymore
-	if ((--this->use_count) == 0) {
+	if (this->use_count > 0 and (--this->use_count) == 0) {
 		// clear the chunks
 		this->chunks.clear();
 		// clear chunk information
 		this->decay_queue.clear();
+		this->loader.reset();
+		this->sync_chunk_index = static_cast<size_t>(-1);
+		this->sync_chunk_valid = 0;
 	}
 }
 
 audio_chunk_t DynamicResource::get_data(size_t position, size_t data_length) {
+	if (not this->manager->get_job_manager()) {
+		std::lock_guard<std::mutex> lock{this->loader_mutex};
+		if (not this->loader) {
+			return {nullptr, 0};
+		}
+		size_t resource_chunk_index = position / this->chunk_size;
+		size_t chunk_offset = position % this->chunk_size;
+		if (this->sync_chunk_index != resource_chunk_index) {
+			size_t resource_chunk_offset = resource_chunk_index * this->chunk_size;
+			this->sync_chunk_valid = this->loader->load_chunk(
+				this->sync_buffer.data(), resource_chunk_offset, this->chunk_size);
+			this->sync_chunk_index = resource_chunk_index;
+		}
+		if (chunk_offset >= this->sync_chunk_valid) {
+			return {nullptr, 0};
+		}
+		size_t available_len = this->sync_chunk_valid - chunk_offset;
+		return {this->sync_buffer.data() + chunk_offset, std::min(data_length, available_len)};
+	}
+
 	size_t resource_chunk_index = position / this->chunk_size;
 	size_t chunk_offset = position % this->chunk_size;
 
@@ -176,14 +216,21 @@ void DynamicResource::load_chunk_async(const std::shared_ptr<chunk_info_t> &chun
 
 	auto loading_function = [this, chunk_info, resource_chunk_offset]() -> int {
 		int16_t *buffer = chunk_info->buffer.get();
-		size_t loaded = this->loader->load_chunk(buffer, resource_chunk_offset, this->chunk_size);
+		size_t loaded = 0;
+		{
+			std::lock_guard<std::mutex> lock{this->loader_mutex};
+			if (this->loader) {
+				loaded = this->loader->load_chunk(buffer, resource_chunk_offset, this->chunk_size);
+			}
+		}
 		if (loaded == 0) {
+			chunk_info->size = 0;
 			chunk_info->state.store(chunk_info_t::state_t::EMPTY);
 			this->decay_queue.push(chunk_info);
 		}
 		else {
-			chunk_info->state.store(chunk_info_t::state_t::READY);
 			chunk_info->size = loaded;
+			chunk_info->state.store(chunk_info_t::state_t::READY);
 			this->decay_queue.push(chunk_info);
 		}
 		// as the job manager currently does not support executing void

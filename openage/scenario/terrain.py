@@ -1,3 +1,5 @@
+# Copyright 2026 the openage authors. See copying.md for legal info.
+
 """
 Terrain snapshot path (P2.5).
 

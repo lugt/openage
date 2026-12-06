@@ -26,6 +26,7 @@ enum class command_t {
 	EMBARK,
 	DISEMBARK,
 	TRADE,
+	SET_RALLY,
 };
 
 } // namespace openage::gamestate::component::command

@@ -184,15 +184,11 @@ void SpawnEntityHandler::invoke(openage::event::EventLoop & /* loop */,
 		}
 	}
 
-	static uint8_t index = 0;
-	nyan::fqon_t nyan_entity = test_entities.at(index);
-	++index;
-	if (index >= test_entities.size()) {
-		index = 0;
-	}
+	const auto &nyan_entity = test_entities.at(this->next_entity_type);
+	this->next_entity_type = (this->next_entity_type + 1) % test_entities.size();
 
 	// Create entity
-	player_id_t owner_id = params.get("owner", 0);
+	player_id_t owner_id = params.get("owner", player_id_t{0});
 	auto entity = this->factory->add_game_entity(this->loop, gstate, owner_id, nyan_entity);
 
 	// Setup components

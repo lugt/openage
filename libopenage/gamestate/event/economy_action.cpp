@@ -298,7 +298,7 @@ void begin_build(openage::event::EventLoop &loop,
                  component::Build &build, double seconds, std::vector<coord::phys3> route) {
 	++worker->repair_order;
 	if (auto gather = worker->try_get_component_as<component::Gather>(component_t::GATHER)) {
-		++gather->order;
+		gather->cancel_order();
 	}
 	if (auto attack = worker->try_get_component_as<component::Attack>(component_t::ATTACK)) {
 		attack->stop_attack();
@@ -546,6 +546,14 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 						}
 					}
 					game->invalidate_economies();
+					bool is_age = option.subject.find("FeudalAge") != std::string::npos
+					    or option.subject.find("CastleAge") != std::string::npos
+					    or option.subject.find("ImperialAge") != std::string::npos;
+					game->emit_audio_cue(
+						is_age ? "ui.age_up" : "ui.tech_researched",
+						coord::phys3{0, 0, 0},
+						false,
+						owner);
 				}
 			}
 			else {
@@ -571,6 +579,50 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 					success = place_from(1);
 					if (not success and trained->get_path_type().ends_with(".Water")) {
 						success = place_from(2);
+					}
+					if (success) {
+						std::string train_cue = "unit.infantry.train";
+						if (option.subject.find("Villager") != std::string::npos) {
+							train_cue = "unit.villager.train";
+						}
+						else if (option.subject.find("Knight") != std::string::npos
+						         or option.subject.find("Scout") != std::string::npos
+						         or option.subject.find("Cavalry") != std::string::npos) {
+							train_cue = "unit.cavalry.train";
+						}
+						else if (option.subject.find("Archer") != std::string::npos
+						         or option.subject.find("Skirmisher") != std::string::npos) {
+							train_cue = "unit.archer.train";
+						}
+						else if (option.subject.find("Monk") != std::string::npos) {
+							train_cue = "unit.monk.train";
+						}
+						game->emit_audio_cue(std::move(train_cue), center, false, owner);
+						if (actor->rally_point.active and trained->has_component(component_t::MOVE)) {
+							const auto &rally = actor->rally_point;
+							bool rally_dispatched = false;
+							if (rally.target_entity != 0 and game->has_game_entity(rally.target_entity)) {
+								const auto rally_target = game->get_game_entity(rally.target_entity);
+								const auto trained_gather = trained->try_get_component_as<component::Gather>(component_t::GATHER);
+								if (rally_target->resource_spot and rally_target->resource_spot->remaining > 0
+								    and trained_gather
+								    and trained_gather->find_spec(rally_target->resource_spot->definition).has_value()) {
+									loop.create_event("game.gather", target, state, at, {
+										{"worker_id", trained->get_id()},
+										{"resource_id", rally.target_entity},
+									});
+									rally_dispatched = true;
+								}
+							}
+							if (not rally_dispatched) {
+								loop.create_event("game.send_command", target, state, at, {
+									{"type", component::command::command_t::MOVE},
+									{"target", rally.target},
+									{"entity_ids", std::vector<entity_id_t>{trained->get_id()}},
+									{"issuer", owner},
+								});
+							}
+						}
 					}
 				}
 			}

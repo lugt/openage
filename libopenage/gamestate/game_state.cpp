@@ -11,6 +11,7 @@
 
 #include "gamestate/api/util.h"
 #include "gamestate/component/api/build.h"
+#include "gamestate/component/api/live.h"
 #include "gamestate/component/internal/ownership.h"
 #include "gamestate/component/internal/position.h"
 #include "gamestate/game_entity.h"
@@ -196,6 +197,24 @@ void GameState::set_action_feedback(player_id_t player, std::string message, boo
 	this->economy_feedback.insert_or_assign(player, ActionFeedback{std::move(message), this->next_feedback_seq++, is_error});
 }
 
+void GameState::add_ground_marker(coord::phys3 position, bool is_rally, player_id_t owner) {
+	std::unique_lock lock{this->economy_mutex};
+	const auto now = std::chrono::steady_clock::now();
+	if (this->ground_markers.size() >= 32) {
+		this->ground_markers.erase(this->ground_markers.begin());
+	}
+	this->ground_markers.push_back(GroundMarker{position, now, is_rally, owner});
+}
+
+std::vector<GameState::GroundMarker> GameState::active_ground_markers(std::chrono::milliseconds max_age) {
+	std::unique_lock lock{this->economy_mutex};
+	const auto now = std::chrono::steady_clock::now();
+	std::erase_if(this->ground_markers, [&](const GroundMarker &m) {
+		return (now - m.created_at) >= max_age;
+	});
+	return this->ground_markers;
+}
+
 std::vector<PlayerScore> GameState::player_scores() const {
 	std::shared_lock lock{this->economy_mutex};
 	return this->scores;
@@ -241,7 +260,7 @@ int64_t GameState::entity_score_value(const GameEntity &entity, player_id_t owne
 	return value;
 }
 
-void GameState::record_enemy_loss(entity_id_t target, player_id_t killer, time::time_t at) {
+void GameState::record_enemy_loss(entity_id_t target, player_id_t killer, time::time_t at, bool killed) {
 	const auto &entity = this->get_game_entity(target);
 	const auto ownership = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
 	if (not ownership or not this->players.contains(killer)) {
@@ -250,7 +269,16 @@ void GameState::record_enemy_loss(entity_id_t target, player_id_t killer, time::
 	const auto victim = ownership->get_owners().get(at);
 	if (this->get_stance(killer, victim) == DiplomaticStance::Enemy
 	    and not this->get_player(victim)->is_gaia and not this->get_player(killer)->is_gaia) {
-		this->get_player(killer)->score_ledger.destroyed_value += this->entity_score_value(*entity, victim);
+		auto &ledger = this->get_player(killer)->score_ledger;
+		ledger.destroyed_value += this->entity_score_value(*entity, victim);
+		if (killed and not entity->has_component(component::component_t::BUILD)) {
+			const auto live = entity->try_get_component_as<component::Live>(component::component_t::LIVE);
+			if (live) {
+				++ledger.units_killed;
+				++this->get_player(victim)->score_ledger.units_lost;
+				ledger.killed_hp += live->get_attribute_max("de2_base.data.util.attribute.types.Health").value_or(0);
+			}
+		}
 		this->invalidate_economies();
 	}
 }
@@ -282,7 +310,7 @@ void GameState::update_player_economies(time::time_t at) {
 		}
 		const bool counts_pop = entity->population_used != 0 or entity->population_provided != 0;
 		const bool counts_score = not entity->definition.empty() and this->score_costs.contains(entity->definition);
-		if (not counts_pop and not counts_score) {
+		if (not counts_pop and not counts_score and not this->match_statistics) {
 			continue;
 		}
 		const auto ownership = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
@@ -296,8 +324,19 @@ void GameState::update_player_economies(time::time_t at) {
 		}
 		const auto build = entity->try_get_component_as<component::Build>(component::component_t::BUILD);
 		const bool finished = not build or not build->is_under_construction();
+		auto &economy = next.at(owner);
+		if (this->match_statistics and not pit->second->is_gaia) {
+			const auto live = entity->try_get_component_as<component::Live>(component::component_t::LIVE);
+			if (live) {
+				economy.total_hp += std::max<int64_t>(0, live->get_attribute_value(at, "de2_base.data.util.attribute.types.Health").value_or(0));
+			}
+			if (not build and entity->has_component(component::component_t::ATTACK)
+			    and entity->has_component(component::component_t::MOVE)
+			    and not entity->has_component(component::component_t::GATHER)) {
+				++economy.military_units;
+			}
+		}
 		if (counts_pop) {
-			auto &economy = next.at(owner);
 			economy.population += entity->population_used;
 			if (finished) {
 				economy.population_capacity += entity->population_provided;
@@ -310,6 +349,9 @@ void GameState::update_player_economies(time::time_t at) {
 				found = values.emplace(key, this->entity_score_value(*entity, owner)).first;
 			}
 			investments[owner] += found->second;
+			if (this->match_statistics and build) {
+				economy.building_value += found->second;
+			}
 		}
 	}
 	for (auto &[id, economy] : next) {
@@ -413,6 +455,15 @@ bool GameState::ensure_player_population_updated(time::time_t at) {
 	}
 	{
 		std::unique_lock lock{this->economy_mutex};
+		if (this->match_statistics) {
+			for (auto &[id, economy] : next) {
+				if (const auto previous = this->player_economies.find(id); previous != this->player_economies.end()) {
+					economy.total_hp = previous->second.total_hp;
+					economy.military_units = previous->second.military_units;
+					economy.building_value = previous->second.building_value;
+				}
+			}
+		}
 		this->player_economies = std::move(next);
 	}
 	this->population_dirty = false;

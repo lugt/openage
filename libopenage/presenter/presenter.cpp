@@ -29,6 +29,7 @@
 #include "gamestate/game.h"
 #include "gamestate/component/api/attack.h"
 #include "gamestate/component/api/build.h"
+#include "gamestate/component/api/gather.h"
 #include "gamestate/component/api/live.h"
 #include "gamestate/component/internal/command_queue.h"
 #include "gamestate/component/internal/commands/types.h"
@@ -59,6 +60,7 @@
 #include "input/input_manager.h"
 #include "log/log.h"
 #include "presenter/hud_qml_adapter.h"
+#include "presenter/sound_controller.h"
 #include "renderer/camera/camera.h"
 #include "renderer/gui/gui.h"
 #include "renderer/gui/integration/public/gui_application_with_logger.h"
@@ -112,6 +114,45 @@ QString object_label(const nyan::fqon_t &fqon) {
 }
 
 const nyan::fqon_t health_attribute = "de2_base.data.util.attribute.types.Health";
+
+void collect_prereq_techs(const nyan::Object &node,
+                          std::vector<nyan::fqon_t> &out,
+                          std::unordered_set<nyan::fqon_t> &visited) {
+	if (not visited.insert(node.get_name()).second) {
+		return;
+	}
+	if (node.extends("engine.util.logic.literal.type.TechResearched")) {
+		out.push_back(node.get_object("TechResearched.tech").get_name());
+		return;
+	}
+	if (node.extends("engine.util.logic.gate.type.AND")) {
+		for (const auto &entry : node.get_set("LogicGate.inputs")) {
+			if (const auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())) {
+				collect_prereq_techs(node.get_view()->get_object(ref->get_name()), out, visited);
+			}
+		}
+	}
+}
+
+std::vector<nyan::fqon_t> research_prereq_techs(const gamestate::ActionOption &option,
+                                                const gamestate::Player &player) {
+	std::vector<nyan::fqon_t> result;
+	if (option.kind != gamestate::ActionKind::Research or option.id.starts_with("synthetic.")) {
+		return result;
+	}
+	const auto &db_view = player.get_db_view();
+	if (not db_view) {
+		return result;
+	}
+	const auto record = db_view->get_object(option.id);
+	std::unordered_set<nyan::fqon_t> visited;
+	for (const auto &entry : record.get_set("ResearchableTech.condition")) {
+		if (const auto ref = std::dynamic_pointer_cast<nyan::ObjectValue>(entry.get_ptr())) {
+			collect_prereq_techs(db_view->get_object(ref->get_name()), result, visited);
+		}
+	}
+	return result;
+}
 
 } // namespace
 
@@ -191,6 +232,7 @@ void Presenter::init_all() {
 	                       "before Engine::loop spawns workers)");
 	this->init_graphics();
 	this->init_input();
+	this->init_audio();
 	this->initialized = true;
 	log::log(MSG(info) << "Presenter: pre-flight complete; render loop is safe "
 	                       "to start concurrently with simulation tick");
@@ -338,6 +380,13 @@ void Presenter::init_graphics() {
 void Presenter::init_gui() {
 	log::log(INFO << "Presenter: Initializing GUI with Qt backend");
 
+	if (this->simulation) {
+		this->simulation->enable_match_statistics();
+		this->setup_selection_viewmodel();
+		this->mission_hud = std::make_shared<HudQmlAdapter>();
+		this->mission_hud->attach(*this->selection_model, *this->simulation);
+	}
+
 	auto runtime = this->simulation ? this->simulation->get_trigger_runtime() : nullptr;
 	if (runtime) {
 		auto objectives = runtime->mission_state().registered_objectives();
@@ -347,12 +396,9 @@ void Presenter::init_gui() {
 			if (stockpile or route or runtime->original_scenario()) {
 				this->camera->set_zoom(1.5f);
 			}
-			this->setup_selection_viewmodel();
-			this->mission_hud = std::make_shared<HudQmlAdapter>();
-			this->mission_hud->attach(*this->selection_model, *this->simulation);
-
 			// Start scenario objectives at the local base when one is marked by instructions.
 			const bool focus_local = runtime->original_scenario() or not runtime->mission_state().instruction().empty();
+			const auto local_player = this->simulation->replay_player();
 			const coord::scene3 origin{0, 0, 0};
 			coord::scene3_delta center{0, 0, 0};
 			size_t positioned = 0;
@@ -360,10 +406,10 @@ void Presenter::init_gui() {
 				auto position = entity->try_get_component_as<gamestate::component::Position>(
 					gamestate::component::component_t::POSITION);
 				auto ownership = entity->try_get_component_as<gamestate::component::Ownership>(gamestate::component::component_t::OWNERSHIP);
-                if (position and (not focus_local
-                                  or (ownership and ownership->get_owners().get(time::time_t{0}) == 0
-                                      and (entity->has_component(gamestate::component::component_t::MOVE)
-                                           or entity->has_component(gamestate::component::component_t::BUILD))))) {
+				if (position and (not focus_local
+				                  or (ownership and ownership->get_owners().get(time::time_t{0}) == local_player
+				                      and (entity->has_component(gamestate::component::component_t::MOVE)
+				                           or entity->has_component(gamestate::component::component_t::BUILD))))) {
 					center = center + (position->get_positions().get(time::time_t{0}).to_scene3() - origin);
 					++positioned;
 				}
@@ -421,6 +467,7 @@ void Presenter::init_input() {
 	this->input_manager = std::make_shared<input::InputManager>();
 
 	this->window->add_key_callback([&](const QKeyEvent &ev) {
+		this->sync_replay_seat();
 		if (this->mission_hud) {
 			if (this->mission_hud->chat_open()) {
 				if (ev.type() == QEvent::KeyPress) {
@@ -477,12 +524,16 @@ void Presenter::init_input() {
 				return;
 			}
 		}
-		if (ev.type() == QEvent::KeyPress and this->handle_gameplay_hotkey(ev)) {
+		if (ev.type() == QEvent::KeyPress and (not this->simulation or not this->simulation->is_playing_replay()) and this->handle_gameplay_hotkey(ev)) {
 			return;
 		}
 		this->input_manager->process(ev);
 	});
 	this->window->add_mouse_button_callback([this](const QMouseEvent &ev) {
+		this->sync_replay_seat();
+		if (this->simulation and this->simulation->is_playing_replay() and ev.button() == Qt::RightButton) {
+			return;
+		}
 		const auto point = ev.position();
 		const auto size = this->window->get_size();
 		const bool over_hud = this->mission_hud
@@ -499,16 +550,14 @@ void Presenter::init_input() {
 			}
 			if (ev.button() == Qt::LeftButton) {
 				const coord::input mouse{static_cast<int>(point.x()), static_cast<int>(point.y())};
-				const auto state = this->simulation->get_game()->get_state();
 				const auto now = this->time_loop->get_clock()->get_time();
 				const auto viewer = this->game_controller->get_controlled();
-				this->simulation->get_event_loop()->create_event(
-					"game.send_command", this->simulation->get_commander(), state, now, {
-						{"type", gamestate::component::command::command_t::DISEMBARK},
-						{"entity_ids", *this->pending_disembark},
-						{"target", mouse.to_phys3(this->camera)},
-						{"issuer", gamestate::player_id_t{viewer}},
-					});
+				this->simulation->submit_player_event("game.send_command", now, {
+					{"type", gamestate::component::command::command_t::DISEMBARK},
+					{"entity_ids", *this->pending_disembark},
+					{"target", mouse.to_phys3(this->camera)},
+					{"issuer", gamestate::player_id_t{viewer}},
+				});
 				this->pending_disembark.reset();
 				this->placement_buttons.setFlag(Qt::LeftButton);
 				return;
@@ -530,7 +579,7 @@ void Presenter::init_input() {
 				                                                 this->world_renderer->pick(mouse.x, mouse.y), viewer, now);
 				if (target and std::ranges::find(selected, *this->pending_repair) != selected.end()) {
 					for (auto actor : selected) {
-						this->simulation->get_event_loop()->create_event("game.economy_action", this->simulation->get_commander(), state, now, {
+						this->simulation->submit_player_event("game.economy_action", now, {
 							{"actor", actor}, {"issuer", gamestate::player_id_t{viewer}}, {"repair_target", *target},
 						});
 					}
@@ -648,7 +697,7 @@ void Presenter::init_input() {
 			}
 		}
 		auto game_controller = std::make_shared<input::game::Controller>(
-			controlled_factions, 0);
+			controlled_factions, this->simulation->replay_player());
 		this->game_controller = game_controller;
 		auto engine_context = std::make_shared<input::game::BindingContext>();
 		input::game::setup_defaults(engine_context, this->time_loop, this->simulation, this->camera,
@@ -665,6 +714,12 @@ void Presenter::init_input() {
 		this->setup_selection_viewmodel();
 		if (this->mission_hud) {
 			this->mission_hud->set_saves_dir(gamestate::GameSaveManager::directory(this->root_dir));
+			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::replay_view_requested, [this](qulonglong player) {
+				if (this->simulation->is_playing_replay()) {
+					this->game_controller->set_control(player);
+					this->game_controller->set_selected({});
+				}
+			});
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::game_loaded, [this] {
 				this->pending_disembark.reset();
 				this->pending_build.reset();
@@ -708,6 +763,9 @@ void Presenter::init_input() {
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::unload_transport_requested, start_disembark);
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::action_requested,
 			                 [this, start_disembark](const QString &option, bool build) {
+				if (this->sound_controller) {
+					this->sound_controller->play_ui("ui.button_ui", 50);
+				}
 				const auto selected = this->game_controller->get_selected();
 				if (not selected.empty()) {
 					this->pending_repair.reset();
@@ -775,15 +833,11 @@ void Presenter::init_input() {
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::cancel_queue_requested, [this](int index) {
 				const auto selected = this->game_controller->get_selected();
 				if (selected.size() == 1 and index >= 0) {
-					this->simulation->get_event_loop()->create_event(
-						"game.economy_action", this->simulation->get_commander(),
-						this->simulation->get_game()->get_state(),
-						this->time_loop->get_clock()->get_time(),
-						{
-							{"actor", selected.front()},
-							{"issuer", gamestate::player_id_t{this->game_controller->get_controlled()}},
-							{"cancel_index", static_cast<int64_t>(index)},
-						});
+					this->simulation->submit_player_event("game.economy_action", this->time_loop->get_clock()->get_time(), {
+						{"actor", selected.front()},
+						{"issuer", gamestate::player_id_t{this->game_controller->get_controlled()}},
+						{"cancel_index", static_cast<int64_t>(index)},
+					});
 				}
 			});
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::card_requested, [this](int index) {
@@ -824,9 +878,7 @@ void Presenter::init_input() {
 					{"issuer", gamestate::player_id_t{this->game_controller->get_controlled()}},
 					{"entity_ids", this->game_controller->get_selected()},
 				};
-				this->simulation->get_event_loop()->create_event(
-					"game.send_command", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
-					this->time_loop->get_clock()->get_time(), params);
+				this->simulation->submit_player_event("game.send_command", this->time_loop->get_clock()->get_time(), params);
 			});
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::camera_requested, [this](qreal x, qreal y) {
 				if (x >= 0 and y >= 0 and x <= 1 and y <= 1) {
@@ -843,15 +895,11 @@ void Presenter::init_input() {
 					{"target", static_cast<gamestate::player_id_t>(player)},
 					{"stance", static_cast<gamestate::DiplomaticStance>(stance)},
 				};
-				this->simulation->get_event_loop()->create_event(
-					"game.diplomacy", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
-					this->time_loop->get_clock()->get_time(), params);
+				this->simulation->submit_player_event("game.diplomacy", this->time_loop->get_clock()->get_time(), params);
 			});
 			QObject::connect(this->mission_hud.get(), &HudQmlAdapter::market_exchange_requested,
 			                 [this](const QString &commodity, bool buy, int lots) {
-				this->simulation->get_event_loop()->create_event(
-					"game.market_exchange", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
-					this->time_loop->get_clock()->get_time(), {
+				this->simulation->submit_player_event("game.market_exchange", this->time_loop->get_clock()->get_time(), {
 						{"player", static_cast<gamestate::player_id_t>(this->game_controller->get_controlled())},
 						{"commodity", commodity.toStdString()},
 						{"buy", buy},
@@ -863,9 +911,7 @@ void Presenter::init_input() {
 				if (target_player < 0 or amount <= 0) {
 					return;
 				}
-				this->simulation->get_event_loop()->create_event(
-					"game.tribute", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
-					this->time_loop->get_clock()->get_time(), {
+				this->simulation->submit_player_event("game.tribute", this->time_loop->get_clock()->get_time(), {
 						{"sender", static_cast<gamestate::player_id_t>(this->game_controller->get_controlled())},
 						{"receiver", static_cast<gamestate::player_id_t>(target_player)},
 						{"resource", resource.toStdString()},
@@ -876,9 +922,7 @@ void Presenter::init_input() {
 				this->pending_disembark.reset();
 				this->pending_repair.reset();
 				this->pending_build.reset();
-				this->simulation->get_event_loop()->create_event(
-					"game.resign", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
-					this->time_loop->get_clock()->get_time(), {
+				this->simulation->submit_player_event("game.resign", this->time_loop->get_clock()->get_time(), {
 						{"player", static_cast<gamestate::player_id_t>(this->game_controller->get_controlled())},
 						{"reason", std::string{"player_resigned"}},
 					});
@@ -977,14 +1021,88 @@ void Presenter::setup_selection_viewmodel() {
 		this->game_controller->set_selection_callback(
 			[this, model](const std::vector<gamestate::entity_id_t> &ids) {
 				model->set_multi_selection(ids);
+				if (this->sound_controller and not ids.empty()
+				    and this->simulation and this->simulation->get_game()
+				    and this->simulation->get_game()->get_state()) {
+					auto state = this->simulation->get_game()->get_state();
+					if (state->has_game_entity(ids.front())) {
+						auto ent = state->get_game_entity(ids.front());
+						if (ent and not ent->is_dead()) {
+							bool is_building = ent->has_component(gamestate::component::component_t::BUILD);
+							this->sound_controller->play_entity_select(ent->definition, is_building);
+						}
+					}
+				}
 				const auto &runtime = this->simulation->get_trigger_runtime();
 				if (runtime and runtime->original_scenario() and this->time_loop) {
-					this->simulation->get_event_loop()->create_event(
-						"scenario.original_selection", this->simulation->get_commander(),
-						this->simulation->get_game()->get_state(),
-						this->time_loop->get_clock()->get_time(), {{"selection", ids}});
+					this->simulation->submit_player_event("scenario.original_selection", this->time_loop->get_clock()->get_time(), {{"selection", ids}});
 				}
 			});
+	}
+}
+
+void Presenter::init_audio() {
+	util::StartupTraceScope trace{"presenter.audio"};
+	auto audio_dir = this->root_dir / "assets" / "converted" / "audio";
+	this->sound_controller = std::make_shared<SoundController>(audio_dir);
+	if (this->mission_hud) {
+		this->mission_hud->set_sound_controller(this->sound_controller);
+	}
+	if (this->sound_controller->is_ready()) {
+		if (this->simulation and this->simulation->get_game()
+		    and this->simulation->get_game()->get_state()) {
+			this->simulation->get_game()->get_state()->set_audio_events_enabled(true);
+		}
+		this->sound_controller->start_bgm();
+	}
+}
+
+void Presenter::update_audio() {
+	if (not this->sound_controller or not this->sound_controller->is_ready()) {
+		return;
+	}
+	this->sound_controller->update();
+
+	if (this->mission_hud and not this->outcome_music_played) {
+		if (this->mission_hud->mission_is_victory()) {
+			this->outcome_music_played = true;
+			this->sound_controller->play_music_stinger("music.victory");
+		}
+		else if (this->mission_hud->mission_is_defeat()) {
+			this->outcome_music_played = true;
+			this->sound_controller->play_music_stinger("music.defeat");
+		}
+	}
+
+	if (not this->simulation or not this->simulation->get_game()
+	    or not this->simulation->get_game()->get_state()) {
+		return;
+	}
+	auto state = this->simulation->get_game()->get_state();
+	state->set_audio_events_enabled(true);
+	auto cues = state->drain_audio_cues();
+	if (cues.empty()) {
+		return;
+	}
+
+	coord::phys3 cam_center{0, 0, 0};
+	if (this->camera) {
+		auto scene_pos = this->camera->get_scene_pos();
+		// Camera looks down at ~45 deg; project approximate ground focus
+		cam_center = coord::phys3{
+			coord::phys_t::from_double(scene_pos[0] - 10.0),
+			coord::phys_t::from_double(-scene_pos[2] + 10.0),
+			0};
+	}
+	const auto local_player = this->game_controller ? this->game_controller->get_controlled() : gamestate::player_id_t{1};
+	for (const auto &ev : cues) {
+		bool is_local = (ev.owner == 0 or ev.owner == local_player);
+		this->sound_controller->handle_sim_cue(
+			ev.cue,
+			ev.position,
+			ev.positional,
+			is_local,
+			cam_center);
 	}
 }
 
@@ -1053,9 +1171,7 @@ void Presenter::send_economy_action(gamestate::entity_id_t actor, const nyan::fq
 		params.emplace("building_angle", building_angle);
 		params.emplace("builders", this->game_controller->get_selected());
 	}
-	this->simulation->get_event_loop()->create_event(
-		"game.economy_action", this->simulation->get_commander(), this->simulation->get_game()->get_state(),
-		this->time_loop->get_clock()->get_time(), params);
+	this->simulation->submit_player_event("game.economy_action", this->time_loop->get_clock()->get_time(), params);
 }
 
 std::optional<coord::phys3> Presenter::building_placement_at(const QPointF &point) const {
@@ -1082,6 +1198,7 @@ std::optional<coord::phys3> Presenter::building_placement_at(const QPointF &poin
 void Presenter::update_building_preview() {
 	using Preview = renderer::world::WorldRenderStage::PlacementPreview;
 	std::optional<Preview> preview;
+	this->pending_farm_preview.reset();
 	if (this->pending_build) {
 		const auto &build = *this->pending_build;
 		const auto selected = this->game_controller->get_selected();
@@ -1094,12 +1211,26 @@ void Presenter::update_building_preview() {
 		}
 		else if (const auto point = this->window->get_pointer_position()) {
 			if (const auto position = this->building_placement_at(*point)) {
-				preview = Preview{build.animation, *position, coord::phys_angle_t::from_int(build.rotation),
-				                  static_cast<uint32_t>(build.owner)};
+				if (build.animation.empty()) {
+					this->pending_farm_preview = *position;
+				}
+				else {
+					preview = Preview{build.animation, *position, coord::phys_angle_t::from_int(build.rotation),
+					                  static_cast<uint32_t>(build.owner)};
+				}
 			}
 		}
 	}
 	this->world_renderer->set_placement_preview(std::move(preview));
+}
+
+void Presenter::sync_replay_seat() {
+	if (this->simulation and this->game_controller and not this->simulation->is_playing_replay()
+	    and this->simulation->replay_duration().has_value()
+	    and this->game_controller->get_controlled() != this->simulation->replay_player()) {
+		this->game_controller->set_control(this->simulation->replay_player());
+		this->game_controller->set_selected({});
+	}
 }
 
 void Presenter::update_campaign_map() {
@@ -1130,6 +1261,7 @@ void Presenter::update_campaign_map() {
 		return;
 	}
 	this->next_minimap_update = now + time::time_t::from_double(0.15);
+	this->mission_hud->refresh_match();
 	this->mission_hud->refresh_economy(viewer);
 	const auto sim_now = this->time_loop->get_clock()->get_time();
 	int idle_villager_count = 0;
@@ -1326,10 +1458,12 @@ void Presenter::render() {
 	}
 	// TODO: Pass current time to update() instead of fetching it in renderer
 	this->camera_manager->update();
+	this->sync_replay_seat();
 	this->update_campaign_map();
 	this->terrain_renderer->update();
 	this->update_building_preview();
 	this->world_renderer->update();
+	this->update_audio();
 
 	std::vector<renderer::hud::SelectionOverlayQuad> quads;
 	if (this->game_controller and this->simulation and this->simulation->get_game()
@@ -1337,7 +1471,6 @@ void Presenter::render() {
 		const auto state = this->simulation->get_game()->get_state();
 		Is_True(state != nullptr, ("Presenter::render: game state is null"));
 		const auto simulation_time = this->time_loop->get_clock()->get_time();
-		const auto render_time = this->time_loop->get_clock()->get_real_time();
 		const auto player = this->game_controller->get_controlled();
 		const auto selected = this->game_controller->get_selected();
 		auto icon_url = [this](const nyan::fqon_t &subject) -> const QString & {
@@ -1376,7 +1509,8 @@ void Presenter::render() {
 			const auto entity = state->get_game_entity(id);
 			const auto position = entity->try_get_component_as<gamestate::component::Position>(
 				gamestate::component::component_t::POSITION);
-			if (not position or entity->is_dead()) {
+			const bool alive = not entity->is_dead();
+			if (not position or (not alive and not entity->is_harvestable_carcass())) {
 				continue;
 			}
 			const auto ownership = entity->try_get_component_as<gamestate::component::Ownership>(
@@ -1389,19 +1523,32 @@ void Presenter::render() {
 			                   : QColor("#d6c28c");
 			const auto live = entity->try_get_component_as<gamestate::component::Live>(
 				gamestate::component::component_t::LIVE);
-			const auto hp = live ? live->get_attribute_value(simulation_time, health_attribute).value_or(0) : 0;
-			const auto max_hp = live ? live->get_attribute_max(health_attribute).value_or(0) : 0;
+			const auto attack_comp = entity->try_get_component_as<gamestate::component::Attack>(
+				gamestate::component::component_t::ATTACK);
+			const nyan::fqon_t hp_attr = (attack_comp and not attack_comp->get_health_attribute_fqon().empty())
+			                                 ? attack_comp->get_health_attribute_fqon()
+			                                 : health_attribute;
+			const auto hp = live ? live->get_attribute_value(simulation_time, hp_attr).value_or(0) : 0;
+			const auto max_hp = live ? live->get_attribute_max(hp_attr).value_or(0) : 0;
 			const float fraction = max_hp > 0 ? std::clamp(static_cast<float>(hp) / max_hp, 0.0f, 1.0f) : -1.0f;
-			const auto center = position->get_positions().get(render_time).to_scene3().to_world_space();
+			const auto build = entity->try_get_component_as<gamestate::component::Build>(
+				gamestate::component::component_t::BUILD);
+			const auto center = position->get_positions().get(simulation_time).to_scene3().to_world_space();
 			const float rx = entity->has_footprint() ? std::max(0.30f, float(entity->footprint().radius_x())) : 0.4f;
 			const float ry = entity->has_footprint() ? std::max(0.30f, float(entity->footprint().radius_y())) : 0.4f;
 			quads.push_back({center, ry, rx, {float(color.redF()), float(color.greenF()), float(color.blueF()), 1.0f},
-			                 fraction, this->world_renderer->get_sprite_top(id)});
+			                 fraction, this->world_renderer->get_sprite_top(id), bool(build)});
+			if (build and ownership and owner == player and entity->rally_point.active) {
+				quads.push_back({entity->rally_point.target.to_scene3().to_world_space(),
+				                 0.35f, 0.35f, {0.96f, 0.78f, 0.26f, 1.0f}, -1.0f, 0.0f, false, 3, 0.0f});
+			}
 			if (not this->mission_hud) {
 				continue;
 			}
-			const auto build = entity->try_get_component_as<gamestate::component::Build>(
-				gamestate::component::component_t::BUILD);
+			const auto gather = entity->try_get_component_as<gamestate::component::Gather>(
+				gamestate::component::component_t::GATHER);
+			const auto cargo = gather ? gather->get_cargo() : gamestate::component::GatherCargo{};
+			const auto &spot = entity->resource_spot;
 			const QString civ_name = owner == 0 ? QStringLiteral("Celts")
 			                       : owner == 2 ? QStringLiteral("Gaia")
 			                       : QStringLiteral("Britons");
@@ -1411,9 +1558,14 @@ void Presenter::render() {
 				{"owner", QString::fromStdString(state->get_player_name(owner))},
 				{"civ", civ_name},
 				{"hp", QVariant::fromValue<qlonglong>(hp)}, {"maxHp", QVariant::fromValue<qlonglong>(max_hp)},
+				{"canGather", bool(gather)},
+				{"carriedAmount", QVariant::fromValue<qlonglong>(cargo.amount)},
+				{"carriedResource", object_label(cargo.resource)},
+				{"remainingAmount", QVariant::fromValue<qlonglong>(spot ? spot->remaining.load() : 0)},
+				{"remainingResource", spot ? object_label(spot->resource) : QString{}},
 				{"color", color}, {"building", bool(build)},
 			});
-			if (ownership and owner == player) {
+			if (alive and ownership and owner == player) {
 				can_stop = can_stop or entity->has_component(gamestate::component::component_t::MOVE)
 				                    or entity->has_component(gamestate::component::component_t::ATTACK);
 				if (selected.size() == 1 or (builders_selected and id == selected.front())) {
@@ -1458,17 +1610,60 @@ void Presenter::render() {
 							actions.append(QVariantMap{{"id", "command.repair"}, {"name", QObject::tr("Repair")},
 							                           {"command", true}, {"enabled", true}});
 						}
-						for (const auto &option : entity->action_options) {
+						std::unordered_map<nyan::fqon_t, size_t> research_index_by_subject;
+						for (size_t i = 0; i < entity->action_options.size(); ++i) {
+							if (entity->action_options[i].kind == gamestate::ActionKind::Research) {
+								research_index_by_subject.emplace(entity->action_options[i].subject, i);
+							}
+						}
+						std::vector<std::pair<size_t, size_t>> visible_options;
+						visible_options.reserve(entity->action_options.size());
+						for (size_t i = 0; i < entity->action_options.size(); ++i) {
+							const auto &option = entity->action_options[i];
 							if (selected.size() > 1 and option.kind != gamestate::ActionKind::Build) {
 								continue;
 							}
 							if (owner_player and not owner_player->allows_action(option.subject)) {
 								continue;
 							}
-							if (option.kind == gamestate::ActionKind::Research
-							    and owner_player and owner_player->has_researched(option.subject)) {
-								continue;
+							size_t slot_index = i;
+							if (option.kind == gamestate::ActionKind::Research and owner_player) {
+								if (owner_player->has_researched(option.subject)) {
+									continue;
+								}
+								const auto prereqs = research_prereq_techs(option, *owner_player);
+								if (std::ranges::any_of(prereqs, [&](const nyan::fqon_t &req) {
+									    return not owner_player->has_researched(req);
+								    })) {
+									continue;
+								}
+								// Vertical tech lines replace the parent research's button slot.
+								std::unordered_set<size_t> visited_slots{i};
+								size_t cur_idx = i;
+								while (true) {
+									const auto cur_prereqs = research_prereq_techs(
+										entity->action_options[cur_idx], *owner_player);
+									bool moved = false;
+									for (const auto &req : cur_prereqs) {
+										const auto it = research_index_by_subject.find(req);
+										if (it != research_index_by_subject.end()
+										    and visited_slots.insert(it->second).second) {
+											cur_idx = it->second;
+											moved = true;
+											break;
+										}
+									}
+									if (not moved) {
+										break;
+									}
+								}
+								slot_index = cur_idx;
 							}
+							visible_options.emplace_back(slot_index, i);
+						}
+						std::ranges::stable_sort(visible_options);
+						for (const auto &[slot_idx, opt_idx] : visible_options) {
+							const auto &option = entity->action_options[opt_idx];
 							const bool research_queued = option.kind == gamestate::ActionKind::Research
 							                          and economy_handler
 							                          and economy_handler->is_research_queued(owner, option.subject);
@@ -1536,6 +1731,27 @@ void Presenter::render() {
 				this->hud_cache->last_production_queue = production_queue;
 				this->mission_hud->set_production_queue(std::move(production_queue));
 			}
+		}
+	}
+	if (this->pending_farm_preview) {
+		quads.push_back({this->pending_farm_preview->to_scene3().to_world_space(),
+		                 1.5f, 1.5f, {1.0f, 1.0f, 1.0f, 1.0f}, -1.0f, 0.0f, true, 1, 0.0f});
+	}
+	if (this->simulation and this->simulation->get_game() and this->game_controller) {
+		const auto state = this->simulation->get_game()->get_state();
+		const auto viewer = this->game_controller->get_controlled();
+		const auto real_now = std::chrono::steady_clock::now();
+		for (const auto &marker : state->active_ground_markers()) {
+			if (marker.owner != viewer) {
+				continue;
+			}
+			const float progress = std::clamp(
+				std::chrono::duration<float>(real_now - marker.created_at).count() / 0.65f, 0.0f, 1.0f);
+			const Eigen::Vector4f col = marker.is_rally
+			                                ? Eigen::Vector4f{0.96f, 0.78f, 0.26f, 1.0f}
+			                                : Eigen::Vector4f{0.32f, 0.92f, 0.36f, 1.0f};
+			quads.push_back({marker.position.to_scene3().to_world_space(),
+			                 0.45f, 0.45f, col, -1.0f, 0.0f, false, 2, progress});
 		}
 	}
 	this->hud_renderer->set_selection_overlays(std::move(quads));

@@ -155,6 +155,14 @@ struct RecordSchema {
 	std::string_view types;
 };
 
+constexpr std::string_view entity_types = "sudddiiuus";
+constexpr uint16_t entity_block_version = 3;
+constexpr uint32_t entity_row_size = 72;
+constexpr uint32_t entity_rows_per_block = 64 * 1024 / entity_row_size;
+constexpr size_t entity_id_offset = 60;
+constexpr size_t entity_block_entry_size = 40;
+constexpr size_t entity_block_header_size = 8;
+
 // Keep these record and field IDs stable when extending a section.
 constexpr RecordSchema schemas[]{
 	{"META", 1, SAVE_VERSION, "iduuuu"},
@@ -165,7 +173,9 @@ constexpr RecordSchema schemas[]{
 	{"PLAY", 5, "TECH", "us"},
 	{"PLAY", 6, "DIPLO", "uui"},
 	{"VISI", 1, "EXPLORED", "uuus"},
-	{"ENTS", 1, "ENTITY", "sudddiiuus"},
+	{"ENTS", 1, "ENTITY", entity_types},
+	{"CURV", 1, "POSITION_KEY", "uiiii"},
+	{"CURV", 2, "ANGLE_KEY", "uii"},
 	{"ECON", 1, "MARKET", "iii"},
 	{"ECON", 2, "TRIBUTE", "uusiid"},
 	{"ECON", 3, "TRADE_PROFIT", "ui"},
@@ -175,7 +185,43 @@ constexpr RecordSchema schemas[]{
 	{"PROD", 3, "COMPLETION", "ui"},
 };
 
-constexpr std::string_view sections[]{"META", "PLAY", "VISI", "ENTS", "ECON", "PROD"};
+constexpr std::string_view sections[]{"META", "PLAY", "VISI", "ENTS", "ECON", "PROD", "CURV"};
+
+constexpr uint16_t compact_version = 2;
+
+bool uses_strings(std::string_view tag) {
+	return tag == "PLAY" or tag == "ENTS" or tag == "ECON" or tag == "PROD";
+}
+
+uint64_t visibility_tiles(uint64_t width, uint64_t height) {
+	ENSURE(width != 0 and height != 0 and width <= uint64_t{256 * 1024 * 1024} / height,
+	       "Invalid save visibility dimensions");
+	return width * height;
+}
+
+std::string pack_visibility(std::string_view tiles, uint64_t count) {
+	ENSURE(tiles.size() == count, "Invalid visibility size");
+	std::string bitmap((count + 7) / 8, '\0');
+	for (size_t i = 0; i < tiles.size(); ++i) {
+		ENSURE(tiles[i] == '0' or tiles[i] == '1', "Invalid visibility tile");
+		if (tiles[i] == '1') {
+			bitmap[i / 8] |= static_cast<char>(1u << (i % 8));
+		}
+	}
+	return bitmap;
+}
+
+void print_visibility(std::ostream &out, std::string_view bitmap, uint64_t count) {
+	ENSURE(bitmap.size() == (count + 7) / 8, "Invalid visibility bitmap length");
+	if (count % 8 != 0) {
+		ENSURE((static_cast<unsigned char>(bitmap.back()) >> (count % 8)) == 0,
+		       "Nonzero visibility bitmap padding");
+	}
+	out << '|';
+	for (uint64_t i = 0; i < count; ++i) {
+		out.put((static_cast<unsigned char>(bitmap[i / 8]) & (1u << (i % 8))) ? '1' : '0');
+	}
+}
 
 std::string encode_field(char type, const std::string &value) {
 	std::string bytes;
@@ -194,18 +240,27 @@ std::string encode_field(char type, const std::string &value) {
 	return bytes;
 }
 
-void print_field(std::ostream &out, char type, std::string_view bytes) {
+void print_field(std::ostream &out, char type, std::string_view bytes,
+                 const std::vector<std::string> *strings) {
 	if (type == 'c') {
 		while (not bytes.empty()) {
-			const auto size = save_container::read_integer<uint32_t>(bytes);
-			const auto resource = save_container::take(bytes, size);
+			const std::string_view resource = strings
+				? std::string_view{save_container::resolve_string(bytes, *strings)}
+				: save_container::take(bytes, save_container::read_integer<uint32_t>(bytes));
 			out << '|' << escape_field(resource) << '|' << save_container::read_integer<int64_t>(bytes);
 		}
 		return;
 	}
 	out << '|';
 	if (type == 's') {
-		out << escape_field(bytes);
+		if (strings) {
+			const auto &value = save_container::resolve_string(bytes, *strings);
+			ENSURE(bytes.empty(), "Trailing string reference data");
+			out << escape_field(value);
+		}
+		else {
+			out << escape_field(bytes);
+		}
 		return;
 	}
 	ENSURE(bytes.size() == 8, "Invalid numeric save field size");
@@ -225,11 +280,106 @@ void print_field(std::ostream &out, char type, std::string_view bytes) {
 	}
 }
 
+entity_id_t read_entity_id(std::string_view row) {
+	row.remove_prefix(entity_id_offset);
+	return save_container::read_integer<entity_id_t>(row);
+}
+
+std::string pack_entity_blocks(std::string_view rows) {
+	using save_container::write_integer;
+	const auto row_count = rows.size() / entity_row_size;
+	const auto block_count = (row_count + entity_rows_per_block - 1) / entity_rows_per_block;
+	ENSURE(block_count <= std::numeric_limits<uint32_t>::max(), "Too many entity blocks");
+	std::string directory;
+	write_integer(directory, static_cast<uint32_t>(block_count));
+	write_integer(directory, entity_row_size);
+	std::string payloads;
+	const auto directory_size = entity_block_header_size + block_count * entity_block_entry_size;
+	while (not rows.empty()) {
+		const auto count = std::min<size_t>(rows.size() / entity_row_size, entity_rows_per_block);
+		const auto block = save_container::take(rows, count * entity_row_size);
+		const auto compressed = save_container::compress_payload(block);
+		const auto codec = uint32_t{not compressed.empty()};
+		const auto stored = codec ? std::string_view{compressed} : block;
+		write_integer(directory, read_entity_id(block));
+		write_integer(directory, read_entity_id(block.substr(block.size() - entity_row_size)));
+		write_integer(directory, static_cast<uint64_t>(directory_size + payloads.size()));
+		write_integer(directory, static_cast<uint32_t>(stored.size()));
+		write_integer(directory, static_cast<uint32_t>(count));
+		write_integer(directory, save_container::payload_checksum(stored));
+		write_integer(directory, codec);
+		payloads.append(stored);
+	}
+	directory += payloads;
+	return directory;
+}
+
+void unpack_entity_blocks(std::ostream &out, std::string_view section,
+                          const save_container::Entry &entry, bool inspect,
+                          const std::vector<std::string> &strings) {
+	using save_container::read_integer;
+	using save_container::take;
+	auto header = section;
+	const auto blocks = read_integer<uint32_t>(header);
+	ENSURE(read_integer<uint32_t>(header) == entity_row_size, "Unsupported entity row width");
+	ENSURE(blocks <= header.size() / entity_block_entry_size, "Truncated entity block directory");
+	auto directory = take(header, size_t{blocks} * entity_block_entry_size);
+	size_t next_offset = section.size() - header.size();
+	std::optional<entity_id_t> previous;
+	for (uint32_t block = 0; block < blocks; ++block) {
+		const auto first = read_integer<entity_id_t>(directory);
+		const auto last = read_integer<entity_id_t>(directory);
+		const auto offset = read_integer<uint64_t>(directory);
+		const auto size = read_integer<uint32_t>(directory);
+		const auto count = read_integer<uint32_t>(directory);
+		const auto checksum = read_integer<uint32_t>(directory);
+		const auto codec = read_integer<uint32_t>(directory);
+		ENSURE(count > 0 and count <= entity_rows_per_block and first <= last
+		           and (not previous or *previous < first),
+		       "Invalid entity ID range in block " << block);
+		ENSURE(offset == next_offset and size <= section.size() - next_offset,
+		       "Invalid entity block extent " << block);
+		const auto stored = section.substr(next_offset, size);
+		ENSURE(save_container::payload_checksum(stored) == checksum, "Entity block checksum mismatch " << block);
+		const auto raw_size = count * entity_row_size;
+		ENSURE((codec == 0 and size == raw_size) or (codec == 1 and size < raw_size),
+		       "Invalid entity block encoding " << block);
+		const auto decoded = codec == 1 ? save_container::decompress_payload(stored, raw_size) : std::string{};
+		auto rows = codec == 1 ? std::string_view{decoded} : stored;
+		ENSURE(read_entity_id(rows) == first and read_entity_id(rows.substr(raw_size - entity_row_size)) == last,
+		       "Entity IDs differ from block directory " << block);
+		if (inspect) {
+			out << "# ENTS block=" << block << " ids=" << first << ".." << last
+			    << " offset=" << entry.offset + offset << " rows=" << count
+			    << " bytes=" << size << " decoded=" << raw_size << " codec=" << codec << '\n';
+		}
+		for (uint32_t i = 0; i < count; ++i) {
+			auto row = take(rows, entity_row_size);
+			const auto id = read_entity_id(row);
+			ENSURE(not previous or id > *previous, "Unordered entity IDs in block " << block);
+			previous = id;
+			out << "ENTITY";
+			for (const auto field : entity_types) {
+				const auto width = field == 's' ? sizeof(uint32_t) : sizeof(uint64_t);
+				print_field(out, field, take(row, width), &strings);
+			}
+			out << '\n';
+		}
+		next_offset += size;
+	}
+	ENSURE(next_offset == section.size(), "Trailing entity block data");
+}
+
 std::string pack_snapshot(std::string text) {
+	save_container::StringTable strings;
 	std::vector<save_container::Section> payloads;
 	for (const auto tag : sections) {
-		payloads.push_back({std::string{tag}, {}});
+		const bool entity_section = tag == "ENTS";
+		const auto version = entity_section ? entity_block_version
+		                   : uses_strings(tag) or tag == "VISI" ? compact_version : save_container::section_version;
+		payloads.push_back({std::string{tag}, {}, version, save_container::required, not entity_section});
 	}
+	std::optional<entity_id_t> previous_entity_id;
 	std::istringstream in{std::move(text)};
 	for (std::string line; std::getline(in, line);) {
 		auto fields = split_pipe(line);
@@ -240,38 +390,85 @@ std::string pack_snapshot(std::string text) {
 			ENSURE(fields.size() >= cost_index and (fields.size() - cost_index) % 2 == 0, "Invalid production costs");
 			std::string costs;
 			for (size_t i = cost_index; i < fields.size(); i += 2) {
-				ENSURE(fields[i].size() <= std::numeric_limits<uint32_t>::max(), "Production resource name is too long");
-				save_container::write_integer(costs, static_cast<uint32_t>(fields[i].size()));
-				costs += fields[i];
+				save_container::write_integer(costs, strings.intern(fields[i]));
 				save_container::write_integer(costs, parse_integer<int64_t>(fields[i + 1]));
 			}
 			fields.resize(cost_index);
 			fields.push_back(std::move(costs));
 		}
 		ENSURE(fields.size() == schema->types.size() + 1, "Unexpected field count for " << schema->name);
+		const bool entity_row = schema->section == "ENTS";
 		std::string record;
 		for (size_t i = 0; i < schema->types.size(); ++i) {
-			save_container::write_item(record, static_cast<uint16_t>(i + 1), save_container::required,
-			                           encode_field(schema->types[i], fields[i + 1]));
+			std::string bytes;
+			if (schema->section == "VISI" and i == 3) {
+				const auto count = visibility_tiles(parse_integer<uint64_t>(fields[2]), parse_integer<uint64_t>(fields[3]));
+				bytes = pack_visibility(fields[i + 1], count);
+			}
+			else if (schema->types[i] == 's' and uses_strings(schema->section)) {
+				save_container::write_integer(bytes, strings.intern(fields[i + 1]));
+			}
+			else {
+				bytes = encode_field(schema->types[i], fields[i + 1]);
+			}
+			if (entity_row) {
+				record += bytes;
+			}
+			else {
+				save_container::write_item(record, static_cast<uint16_t>(i + 1), save_container::required, bytes);
+			}
 		}
 		const auto section = std::ranges::find(payloads, schema->section, &save_container::Section::tag);
-		save_container::write_item(section->data, schema->id, save_container::required, record);
+		if (entity_row) {
+			ENSURE(record.size() == entity_row_size, "Unexpected entity row width");
+			const auto id = read_entity_id(record);
+			ENSURE(not previous_entity_id or id > *previous_entity_id, "Unordered entity IDs in save");
+			previous_entity_id = id;
+			section->data += record;
+		}
+		else {
+			save_container::write_item(section->data, schema->id, save_container::required, record);
+		}
 	}
+	const auto entities = std::ranges::find(payloads, "ENTS", &save_container::Section::tag);
+	entities->data = pack_entity_blocks(entities->data);
+	payloads.push_back({"STRS", strings.encode()});
 	return save_container::encode(payloads);
 }
 
-void unpack_section(std::ostream &out, std::istream &in, const save_container::Entry &entry, bool inspect) {
-	const auto section = save_container::read_section(in, entry);
+void print_section_info(std::ostream &out, const save_container::Entry &entry) {
+	out << "# [" << entry.tag << "] version=" << entry.version << " offset=" << entry.offset
+	    << " bytes=" << entry.size << " decoded=" << entry.decoded_size
+	    << " codec=" << entry.codec << " required=" << bool(entry.flags & save_container::required) << '\n';
+}
+
+void unpack_section(std::ostream &out, std::istream &in, const save_container::Entry &entry, bool inspect,
+                    const std::vector<std::string> *strings = nullptr) {
+	const bool compact = entry.version == compact_version;
+	const bool entity_blocks = entry.tag == "ENTS" and entry.version == entity_block_version;
 	const bool known = std::ranges::find(sections, entry.tag) != std::end(sections)
-	                and entry.version == save_container::section_version;
+	                and (entry.version == save_container::section_version
+	                     or (compact and (uses_strings(entry.tag) or entry.tag == "VISI"))
+	                     or entity_blocks);
 	const bool required = entry.flags & save_container::required;
 	ENSURE(inspect or (known and entry.flags == save_container::required) or (not known and not required),
 	       "Unsupported required save section " << entry.tag << " version " << entry.version);
 	if (inspect) {
-		out << "# [" << entry.tag << "] version=" << entry.version << " offset=" << entry.offset
-		    << " bytes=" << entry.size << " required=" << required << '\n';
+		print_section_info(out, entry);
 	}
 	if (not known) {
+		return;
+	}
+	if ((compact and uses_strings(entry.tag)) or entity_blocks) {
+		ENSURE(strings, "Missing save string table");
+	}
+	else {
+		strings = nullptr;
+	}
+	ENSURE(not entity_blocks or entry.codec == 0, "Entity block directory must be directly addressable");
+	const auto section = save_container::read_section(in, entry);
+	if (entity_blocks) {
+		unpack_entity_blocks(out, section, entry, inspect, *strings);
 		return;
 	}
 	std::string_view records{section};
@@ -303,7 +500,15 @@ void unpack_section(std::ostream &out, std::istream &in, const save_container::E
 		out << schema->name;
 		for (size_t i = 0; i < fields.size(); ++i) {
 			ENSURE(fields[i], "Missing field " << (i + 1) << " in " << schema->name);
-			print_field(out, schema->types[i], *fields[i]);
+			if (compact and entry.tag == "VISI" and i == 3) {
+				auto width = *fields[1];
+				auto height = *fields[2];
+				print_visibility(out, *fields[i], visibility_tiles(save_container::read_integer<uint64_t>(width),
+				                                                   save_container::read_integer<uint64_t>(height)));
+			}
+			else {
+				print_field(out, schema->types[i], *fields[i], strings);
+			}
 		}
 		out << '\n';
 	}
@@ -312,18 +517,27 @@ void unpack_section(std::ostream &out, std::istream &in, const save_container::E
 std::string decode_snapshot(std::string_view bytes, bool inspect) {
 	std::istringstream in{std::string{bytes}};
 	const auto directory = save_container::read_directory(in);
+	std::optional<std::vector<std::string>> strings;
 	std::ostringstream out;
+	const auto table = std::ranges::find(directory, "STRS", &save_container::Entry::tag);
+	if (table != directory.end()) {
+		ENSURE(table->version == save_container::section_version, "Unsupported save string table version");
+		strings = save_container::read_strings(save_container::read_section(in, *table));
+		if (inspect) {
+			print_section_info(out, *table);
+		}
+	}
 	out.imbue(std::locale::classic());
 	out << std::setprecision(std::numeric_limits<double>::max_digits10);
 	for (const auto tag : sections) {
 		const auto entry = std::ranges::find(directory, tag, &save_container::Entry::tag);
-		ENSURE(inspect or entry != directory.end(), "Missing save section " << tag);
+		ENSURE(inspect or tag == "CURV" or entry != directory.end(), "Missing save section " << tag);
 		if (entry != directory.end()) {
-			unpack_section(out, in, *entry, inspect);
+			unpack_section(out, in, *entry, inspect, strings ? &*strings : nullptr);
 		}
 	}
 	for (const auto &entry : directory) {
-		if (std::ranges::find(sections, entry.tag) == std::end(sections)) {
+		if (entry.tag != "STRS" and std::ranges::find(sections, entry.tag) == std::end(sections)) {
 			unpack_section(out, in, entry, inspect);
 		}
 	}
@@ -529,6 +743,15 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 		    << pos.ne.to_double() << "|" << pos.se.to_double() << "|" << pos.up.to_double() << "|"
 		    << hp << "|" << build_progress << "|" << (entity->unpacked ? 1 : 0)
 		    << "|" << eid << "|" << (entity->embarked_in ? std::to_string(*entity->embarked_in) : std::string{}) << "\n";
+		for (const auto &key : pos_comp->get_positions().get_container()) {
+			const auto &point = key.val();
+			out << "POSITION_KEY|" << eid << '|' << key.time().get_raw_value() << '|'
+			    << point.ne.get_raw_value() << '|' << point.se.get_raw_value() << '|' << point.up.get_raw_value() << '\n';
+		}
+		for (const auto &key : pos_comp->get_angles().get_container()) {
+			out << "ANGLE_KEY|" << eid << '|' << key.time().get_raw_value() << '|'
+			    << key.val().get_raw_value() << '\n';
+		}
 		const auto &trade = entity->trade_state;
 		if (trade.active or trade.carried_gold > 0) {
 			out << "TRADE_ROUTE|" << eid << "|" << trade.home_post << "|" << trade.target_post
@@ -639,6 +862,11 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 	std::vector<TechRecord> tech_records;
 	std::vector<DiploRecord> diplo_records;
 	std::vector<EntityRecord> entity_records;
+	struct PositionCurves {
+		std::vector<curve::Keyframe<coord::phys3>> positions;
+		std::vector<curve::Keyframe<coord::phys_angle_t>> angles;
+	};
+	std::map<entity_id_t, PositionCurves> curves;
 	ProductionCheckpoint production;
 	std::vector<ProductionCompletion> completions;
 	bool has_production = false;
@@ -666,7 +894,26 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 			continue;
 		}
 		try {
-			if (not legacy and f[0] == "PRODUCTION") {
+			if (not legacy and (f[0] == "POSITION_KEY" or f[0] == "ANGLE_KEY")) {
+				const bool position = f[0] == "POSITION_KEY";
+				ENSURE(f.size() == (position ? 6 : 4), "Malformed save keyframe");
+				auto &curve = curves[parse_integer<entity_id_t>(f[1])];
+				const auto saved_key_time = time::time_t::from_raw_value(parse_integer<int64_t>(f[2]));
+				const auto at = saved_key_time == time::TIME_MIN ? time::TIME_MIN : rebase_time(saved_key_time, saved_at, now);
+				if (position) {
+					ENSURE(curve.positions.empty() or curve.positions.back().time() < at, "Unordered position keyframes");
+					curve.positions.emplace_back(at, coord::phys3{
+						coord::phys_t::from_raw_value(parse_integer<coord::phys_t::raw_type>(f[3])),
+						coord::phys_t::from_raw_value(parse_integer<coord::phys_t::raw_type>(f[4])),
+						coord::phys_t::from_raw_value(parse_integer<coord::phys_t::raw_type>(f[5])),
+					});
+				}
+				else {
+					curve.angles.emplace_back(at, coord::phys_angle_t::from_raw_value(
+						parse_integer<coord::phys_angle_t::raw_type>(f[3])));
+				}
+			}
+			else if (not legacy and f[0] == "PRODUCTION") {
 				ENSURE(f.size() == 2 and not has_production, "Malformed or duplicate production checkpoint");
 				production.next_token = parse_integer<uint64_t>(f[1]);
 				has_production = true;
@@ -870,6 +1117,19 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 
 	try {
 		ENSURE(legacy or has_production, "Missing production checkpoint");
+		if (not legacy) {
+			std::set<player_id_t> saved_players;
+			for (const auto &player : player_names) {
+				ENSURE(state->get_players().contains(player.pid) and saved_players.insert(player.pid).second,
+				       "Save player IDs do not match the current player setup");
+			}
+			ENSURE(saved_players.size() == state->get_players().size(),
+			       "Save player IDs do not match the current player setup");
+		}
+		for (const auto &[entity, history] : curves) {
+			ENSURE(saved_entities.contains(entity) and not history.positions.empty() and not history.angles.empty(),
+			       "Invalid position curves for entity " << entity);
+		}
 		std::set<entity_id_t> scheduled;
 		for (auto &completion : completions) {
 			ENSURE(scheduled.insert(completion.actor).second and production.jobs.contains(completion.actor)
@@ -902,7 +1162,13 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 			auto entity = factory->add_game_entity(loop, state, er.owner, er.fqon, false);
 			ENSURE(entity != nullptr, "Could not recreate " << er.fqon);
 			if (auto pos_comp = entity->try_get_component_as<component::Position>(component::component_t::POSITION)) {
-				pos_comp->set_position(now, coord::phys3{er.ne, er.se, er.up});
+				const auto history = er.saved_id ? curves.find(*er.saved_id) : curves.end();
+				if (history == curves.end()) {
+					pos_comp->set_position(now, coord::phys3{er.ne, er.se, er.up});
+				}
+				else {
+					pos_comp->restore_curves(std::move(history->second.positions), std::move(history->second.angles));
+				}
 			}
 			if (auto own_comp = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)) {
 				own_comp->set_owner(now, er.owner);
@@ -965,7 +1231,8 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 	state->set_no_fog_cheat(header[5] != "0");
 	state->set_fast_actions_cheat(header[6] != "0");
 
-	const auto local = state->get_players().contains(0) ? state->get_player(0) : nullptr;
+	const auto local_id = sim.replay_player();
+	const auto local = state->get_players().contains(local_id) ? state->get_player(local_id) : nullptr;
 	const bool was_resigned = local and local->is_resigned();
 	state->set_market_state(market.value_or(MarketPriceState{}));
 	state->set_tribute_ledger(tribute);
@@ -1142,6 +1409,18 @@ bool GameSaveManager::load_from_file(GameSimulation &sim,
 }
 
 
+bool GameSaveManager::load_for_play(GameSimulation &sim, const std::string &file_path,
+                                    uint64_t player, std::string *error_out) {
+	if (not sim.set_local_player(player)) {
+		if (error_out) {
+			*error_out = "Save player must be an existing non-Gaia seat.";
+		}
+		return false;
+	}
+	return load_from_file(sim, file_path, error_out);
+}
+
+
 std::vector<SaveSlotInfo> GameSaveManager::list_saves(const std::string &saves_dir) {
 	std::vector<SaveSlotInfo> result;
 	std::error_code ec;
@@ -1206,16 +1485,47 @@ namespace tests {
 void save_format() {
 	const std::string meta = "OPENAGE_SAVE_V2|65536|1|1|0|0|0\n";
 	const std::string job = "JOB|10|0|1|1|0|12.5|1|train.id|unit.id|12.5|Food|50\n";
-	const auto snapshot = pack_snapshot(meta + "PRODUCTION|2\n" + job + "COMPLETION|10|819200\n");
+	std::string tiles(4095, '0');
+	tiles[0] = tiles[7] = tiles[8] = tiles.back() = '1';
+	const auto visibility = "EXPLORED|0|4095|1|" + tiles + "\n";
+	std::string entity_text;
+	for (uint32_t i = 0; i <= entity_rows_per_block; ++i) {
+		entity_text += "ENTITY|unit.id|0|2.5|4|0|25|-1|0|" + std::to_string(i * 2) + "|\n";
+	}
+	const auto data = meta + visibility + entity_text + "PRODUCTION|2\n" + job + "COMPLETION|10|819200\n";
+	const auto snapshot = pack_snapshot(data);
 	TESTEQUALS(snapshot.starts_with(save_container::magic), true);
-	TESTEQUALS(decode_snapshot(snapshot, false), meta + "PRODUCTION|2\n" + job + "COMPLETION|10|819200\n");
-	TESTEQUALS(dump_save(snapshot).contains("# [PROD]"), true);
+	TESTEQUALS(decode_snapshot(snapshot, false), data);
+	const auto dumped = dump_save(snapshot);
+	TESTEQUALS(dumped.contains("# [PROD]"), true);
+	const auto second_block_id = std::to_string(entity_rows_per_block * 2);
+	TESTEQUALS(dumped.contains("# ENTS block=1 ids=" + second_block_id + ".." + second_block_id), true);
 
 	std::istringstream in{snapshot};
 	std::vector<save_container::Section> payloads;
 	for (const auto &entry : save_container::read_directory(in)) {
-		payloads.push_back({entry.tag, save_container::read_section(in, entry)});
+		if (entry.tag == "VISI") {
+			TESTEQUALS(entry.version, compact_version);
+			TESTEQUALS(entry.codec, 1u);
+			TESTEQUALS(entry.decoded_size, 576u);
+			auto damaged = snapshot;
+			damaged[entry.offset] ^= 1;
+			TESTTHROWS(dump_save(damaged));
+		}
+		if (entry.tag == "ENTS") {
+			TESTEQUALS(entry.version, entity_block_version);
+			TESTEQUALS(entry.codec, 0u);
+		}
+		payloads.push_back({entry.tag, save_container::read_section(in, entry), entry.version, entry.flags, entry.codec != 0});
 	}
+
+	// Recompute the outer checksum to exercise validation of an individual block.
+	const auto entities = std::ranges::find(payloads, "ENTS", &save_container::Section::tag);
+	const auto last_byte = entities->data.size() - 1;
+	entities->data[last_byte] ^= 1;
+	TESTTHROWS(decode_snapshot(save_container::encode(payloads), false));
+	entities->data[last_byte] ^= 1;
+
 	std::string_view meta_records{payloads.front().data};
 	const auto meta_record = save_container::read_item(meta_records);
 	const auto metadata = std::string{meta_record.data};

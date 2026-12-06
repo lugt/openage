@@ -2,10 +2,15 @@
 
 #include "simulation.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <mutex>
 #include <thread>
 
 #include "assets/mod_manager.h"
+#include "assets/modpack.h"
 #include "event/event_loop.h"
 #include "gamestate/entity_factory.h"
 #include "gamestate/event/drag_select.h"
@@ -36,8 +41,10 @@
 #include "scenario/trigger/original_scenario.h"
 
 import openage.gamestate.ai;
+import openage.gamestate.ai.telemetry;
 import openage.gamestate.commerce;
 import openage.gamestate.naval;
+import openage.gamestate.replay;
 import openage.gamestate.wildlife;
 
 namespace openage::gamestate {
@@ -314,6 +321,214 @@ void GameSimulation::start() {
 	this->running = true;
 }
 
+struct GameSimulation::ReplayRuntime {
+	std::string output;
+	std::string takeover_ai_config;
+	std::vector<std::shared_ptr<openage::event::EventHandler>> replacements;
+	replay::Recording recording;
+	std::atomic<bool> playing{false};
+	std::optional<std::pair<time::time_t, player_id_t>> takeover_request;
+	std::optional<time::time_t> takeover_at;
+	std::atomic<player_id_t> player{0};
+	bool headless{false};
+	std::mutex orders_mutex;
+	std::vector<replay::Command> orders;
+};
+
+void GameSimulation::configure_replay(const std::string &input, const std::string &output,
+                                      double takeover_at, player_id_t player, bool headless,
+                                      const std::string &takeover_ai_config) {
+	if (input.empty() and output.empty()) {
+		return;
+	}
+	ENSURE(this->lifecycle == SimulationLifecycle::Uninitialized and not this->replay,
+	       "Configure replay before initializing the game");
+	ENSURE(input.empty() or output.empty(), "Choose recording or playback");
+	this->replay = std::make_shared<ReplayRuntime>();
+	auto &runtime = *this->replay;
+	runtime.output = output;
+	runtime.takeover_ai_config = takeover_ai_config;
+	runtime.player = player;
+	runtime.headless = headless;
+	if (not input.empty()) {
+		runtime.recording = replay::read(input);
+		if (this->scenario_fqon.empty() and this->scenario_player_setup_fqon.empty()) {
+			this->scenario_fqon = runtime.recording.scenario;
+			this->scenario_player_setup_fqon = runtime.recording.setup;
+		}
+		ENSURE(runtime.recording.scenario == this->scenario_fqon
+		           and runtime.recording.setup == this->scenario_player_setup_fqon,
+		       "Replay requires its original scenario and player setup: " << runtime.recording.scenario
+		           << " / " << runtime.recording.setup);
+		runtime.playing = true;
+		const auto end = runtime.recording.batches.back().at;
+		if (takeover_at >= 0) {
+			ENSURE(std::isfinite(takeover_at) and takeover_at <= end.to_double(),
+			       "Takeover time exceeds the replay duration (" << end << " s)");
+			runtime.takeover_at = time::time_t::from_double(takeover_at);
+		}
+		if (not headless) {
+			this->time_loop->get_clock()->set_replay_end(runtime.takeover_at.value_or(end));
+		}
+	}
+	else {
+		runtime.recording.scenario = this->scenario_fqon;
+		runtime.recording.setup = this->scenario_player_setup_fqon;
+	}
+}
+
+void GameSimulation::initialize_replay(const std::string &ai_config) {
+	if (this->replay) {
+		std::vector<std::pair<std::string, std::string>> modpacks;
+		for (const auto &id : this->mod_manager->get_load_order()) {
+			modpacks.emplace_back(id, this->mod_manager->get_modpack(id)->get_info().version);
+		}
+		if (this->is_playing_replay()) {
+			ENSURE(this->replay->recording.modpacks == modpacks, "Replay requires its original modpack versions and load order");
+		}
+		else {
+			this->replay->recording.modpacks = std::move(modpacks);
+		}
+	}
+	if (this->is_playing_replay()) {
+		ENSURE(ai_config.empty(), "Replay uses the AI profiles stored in the recording");
+		const auto &players = this->game->get_state()->get_players();
+		const auto seat = players.find(this->replay->player.load());
+		ENSURE(seat != players.end() and not seat->second->is_gaia,
+		       "Replay player must be an existing non-Gaia seat");
+		this->enable_match_statistics();
+		if (not this->replay->recording.ai.empty()) {
+			this->configure_ai(this->replay->recording.ai);
+		}
+		if (not this->replay->takeover_ai_config.empty()) {
+			this->replay->replacements = ai::configure(
+				this->replay->takeover_ai_config, this->event_loop, this->commander,
+				this->game->get_state(), this->economy_handler, this->trigger_runtime, true);
+		}
+	}
+	else {
+		if (not ai_config.empty()) {
+			this->configure_ai(ai_config);
+		}
+		if (this->records_replay()) {
+			this->replay->recording.ai = ai_config;
+		}
+	}
+}
+
+void GameSimulation::export_replay(const std::string &path) const {
+	if (not this->records_replay()) {
+		ENSURE(path.empty(), "This game is not recording");
+		return;
+	}
+	if (path.empty()) {
+		// The engine joins the simulation worker before exporting on exit.
+		replay::write(this->replay->output, this->replay->recording);
+		log::log(INFO << "Saved replay to " << this->replay->output);
+		return;
+	}
+
+	const auto destination = std::filesystem::weakly_canonical(path);
+	ENSURE(destination != std::filesystem::weakly_canonical(this->replay->output),
+	       "Choose a different name from the automatic replay export");
+	ENSURE(not std::filesystem::exists(destination), "A replay with this name already exists");
+	auto recording = [this] {
+		const auto lock = this->event_loop->lock_for_checkpoint();
+		return this->replay->recording;
+	}();
+	if (recording.batches.empty()) {
+		recording.batches.push_back({time::TIME_ZERO, {}});
+	}
+	replay::write(path, recording);
+	log::log(INFO << "Saved replay to " << path);
+}
+
+bool GameSimulation::has_ai() const {
+	return ai::has_active_players(this->computer_players)
+	    or (this->replay and not this->replay->playing and ai::has_active_players(this->replay->replacements));
+}
+
+bool GameSimulation::is_playing_replay() const {
+	return this->replay and this->replay->playing;
+}
+
+bool GameSimulation::records_replay() const {
+	return this->replay and not this->replay->output.empty();
+}
+
+player_id_t GameSimulation::replay_player() const {
+	return this->replay ? this->replay->player.load() : this->local_player;
+}
+
+bool GameSimulation::set_local_player(player_id_t player) {
+	ENSURE(this->lifecycle == SimulationLifecycle::Initialized and not this->replay,
+	       "Choose the local player before running a normal game");
+	const auto &players = this->game->get_state()->get_players();
+	const auto seat = players.find(player);
+	if (seat == players.end() or seat->second->is_gaia) {
+		return false;
+	}
+	this->local_player = player;
+	return true;
+}
+
+std::optional<time::time_t> GameSimulation::replay_duration() const {
+	if (this->replay and this->replay->output.empty()) {
+		return this->replay->recording.batches.back().at;
+	}
+	return std::nullopt;
+}
+
+void GameSimulation::enable_match_statistics() {
+	ENSURE(this->lifecycle == SimulationLifecycle::Initialized, "Enable match statistics before running the simulation");
+	this->collect_match_statistics = true;
+	this->game->get_state()->enable_match_statistics(true);
+}
+
+MatchPerformance GameSimulation::match_performance() const {
+	const auto lock = this->event_loop->lock_for_checkpoint();
+	return this->match_timing;
+}
+
+bool GameSimulation::request_replay_takeover(player_id_t player) {
+	const auto lock = this->event_loop->lock_for_checkpoint();
+	if (not this->is_playing_replay() or this->replay->takeover_request) {
+		return false;
+	}
+	const auto &players = this->game->get_state()->get_players();
+	const auto seat = players.find(player);
+	if (seat == players.end() or seat->second->is_gaia or seat->second->is_eliminated()) {
+		return false;
+	}
+	this->replay->takeover_request = {this->event_loop->checkpoint_time(), player};
+	return true;
+}
+
+std::shared_ptr<openage::event::Event> GameSimulation::dispatch_player_event(
+	const std::string &handler, time::time_t at,
+	const openage::event::EventHandler::param_map::map_t &params) {
+	const std::shared_ptr<openage::event::EventEntity> target =
+		handler == "game.spawn_entity"
+			? std::static_pointer_cast<openage::event::EventEntity>(this->spawner)
+			: std::static_pointer_cast<openage::event::EventEntity>(this->commander);
+	return this->event_loop->create_event(handler, target, this->game->get_state(), at, params);
+}
+
+std::shared_ptr<openage::event::Event> GameSimulation::submit_player_event(
+	const std::string &handler, time::time_t at, openage::event::EventHandler::param_map::map_t params) {
+	if (this->is_playing_replay()) {
+		return {};
+	}
+	if (this->records_replay()) {
+		// Selection callbacks may run while the event loop is dispatching.
+		// Only drain the queue at the start of a batch.
+		std::lock_guard lock{this->replay->orders_mutex};
+		this->replay->orders.push_back({handler, std::move(params)});
+		return {};
+	}
+	return this->dispatch_player_event(handler, at, params);
+}
+
 void GameSimulation::configure_ai(const std::string &json) {
 	if (this->lifecycle != SimulationLifecycle::Initialized or this->has_ai()) {
 		throw Error{ERR << "Configure computer players once, after initialization and before running"};
@@ -332,6 +547,11 @@ std::string GameSimulation::ai_trace() const {
 }
 
 std::string GameSimulation::ai_perf_report() const {
+	if (this->replay and not this->is_playing_replay() and not this->replay->replacements.empty()) {
+		auto players = this->computer_players;
+		players.insert(players.end(), this->replay->replacements.begin(), this->replay->replacements.end());
+		return ai::perf_report(players);
+	}
 	return ai::perf_report(this->computer_players);
 }
 
@@ -353,41 +573,89 @@ void GameSimulation::run() {
 	// One-shot Running transition. This is where the loop driver lives.
 	this->start();
 
-	time::time_t last_logged_at = time::time_t{0};
-	time::time_t next_snapshot_update = time::time_t::zero();
-	time::time_t last_sim_time = time::TIME_MIN;
-	while (this->lifecycle == SimulationLifecycle::Running and this->running) {
-		time::time_t current_time = this->time_loop->get_clock()->get_time();
-		if (current_time == last_sim_time) {
-			// Avoid busy-spinning on Clock/EventLoop mutexes when simulation
-			// time has not advanced (Clock::update_time steps at >=1ms).
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			continue;
+	auto clock = this->time_loop->get_clock();
+	auto next_snapshot_update = time::time_t::zero();
+	auto last_sim_time = time::TIME_MIN;
+	size_t next_batch = 0;
+	auto step = [&](time::time_t at, const std::vector<replay::Command> &orders) {
+		const auto started = this->collect_match_statistics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+		const auto cpu_started = this->collect_match_statistics ? ai::thread_cpu_us() : -1;
+		for (const auto &order : orders) {
+			this->dispatch_player_event(order.handler, at, order.params);
 		}
-		last_sim_time = current_time;
-		{
-			const auto checkpoint_lock = this->event_loop->lock_for_checkpoint();
-			this->event_loop->reach_time(current_time, this->game->get_state());
-			if (current_time >= next_snapshot_update) {
-				this->game->get_state()->update_visibility(current_time);
-				this->game->get_state()->update_player_economies(current_time);
-				next_snapshot_update = current_time + time::time_t::from_double(0.1);
+		this->event_loop->reach_time(at, this->game->get_state());
+		if (at >= next_snapshot_update) {
+			this->game->get_state()->update_visibility(at);
+			this->game->get_state()->update_player_economies(at);
+			next_snapshot_update = at + time::time_t::from_double(0.1);
+		}
+		last_sim_time = at;
+		if (this->collect_match_statistics) {
+			const auto cpu = ai::elapsed_cpu_us(cpu_started);
+			const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - started).count();
+			auto &perf = this->match_timing;
+			++perf.batches;
+			perf.elapsed_us += elapsed;
+			perf.peak_us = std::max<int64_t>(perf.peak_us, elapsed);
+			if (cpu >= 0) {
+				++perf.cpu_samples;
+				perf.cpu_us += cpu;
+				perf.cpu_peak_us = std::max(perf.cpu_peak_us, cpu);
 			}
 		}
-
-		// P4.3: no per-tick objective work. Mission 1 victory is
-		// event-driven: DeathEventHandler -> game.removal ->
-		// RemovalEventHandler fires the TriggerRuntime observer ->
-		// trigger.evaluate -> defeat_enemy trigger fires ->
-		// DeclareVictory -> MissionState::VICTORY. reach_time() alone
-		// dispatches the whole chain within the current batch.
-
-		if (current_time - last_logged_at >= time::time_t{5000}) {
-			log::log(DBG << "GameSimulation::run: simulation time advanced to "
-			              << current_time
-			              << " (lifecycle=Running)");
-			last_logged_at = current_time;
+	};
+	while (this->lifecycle == SimulationLifecycle::Running and this->running) {
+		const auto now = clock->get_time();
+		if (this->is_playing_replay()) {
+			auto &runtime = *this->replay;
+			const auto &batches = runtime.recording.batches;
+			const auto checkpoint_lock = this->event_loop->lock_for_checkpoint();
+			const auto &request = runtime.takeover_request;
+			const auto cutoff = request ? std::optional{request->first} : runtime.takeover_at;
+			const auto available = runtime.headless ? batches.back().at : now;
+			const auto through = cutoff ? std::min(available, *cutoff) : available;
+			if (next_batch < batches.size() and batches[next_batch].at <= through) {
+				const auto &batch = batches[next_batch++];
+				step(batch.at, batch.commands);
+				continue;
+			}
+			if (cutoff and available >= *cutoff) {
+				if (*cutoff > last_sim_time) {
+					step(*cutoff, {});
+				}
+				const auto player = request ? request->second : runtime.player.load();
+				ai::release_player(this->computer_players, player);
+				ai::activate_replacements(this->computer_players, runtime.replacements, player,
+				                          this->event_loop, this->commander, this->game->get_state(), *cutoff);
+				runtime.player = player;
+				clock->set_replay_end(std::nullopt);
+				runtime.playing = false;
+				log::log(INFO << "Took over replay player " << player << " at " << *cutoff << " s");
+				if (runtime.headless) {
+					break;
+				}
+				continue;
+			}
+			if (runtime.headless and next_batch == batches.size()) {
+				log::log(INFO << "Replay completed at " << last_sim_time << " s");
+				break;
+			}
 		}
+		else if (now > last_sim_time) {
+			const auto checkpoint_lock = this->event_loop->lock_for_checkpoint();
+			std::vector<replay::Command> orders;
+			if (this->records_replay()) {
+				std::lock_guard lock{this->replay->orders_mutex};
+				orders.swap(this->replay->orders);
+			}
+			step(now, orders);
+			if (this->records_replay()) {
+				this->replay->recording.batches.push_back({now, std::move(orders)});
+			}
+			continue;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 
 	this->lifecycle = SimulationLifecycle::Stopped;

@@ -49,6 +49,14 @@ struct window_arguments {
  *     string scenario_player_setup_fqon
  *     string scenario_fqon
  *     string ai_config
+ *     string takeover_ai_config
+ *     string replay_save
+ *     string play_replay
+ *     string record_replay
+ *     string load_save
+ *     unsigned int save_player
+ *     double takeover_at
+ *     unsigned int replay_player
  *     vector[string] mods
  *     window_arguments window_args
  */
@@ -60,6 +68,14 @@ struct main_arguments {
 	std::string scenario_player_setup_fqon;
 	std::string scenario_fqon;
 	std::string ai_config;
+	std::string takeover_ai_config;
+	std::string replay_save;
+	std::string play_replay;
+	std::string record_replay;
+	std::string load_save;
+	unsigned int save_player{0};
+	double takeover_at{-1};
+	unsigned int replay_player{0};
 	std::vector<std::string> mods;
 	window_arguments window_args;
 };

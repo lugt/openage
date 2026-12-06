@@ -1,3 +1,5 @@
+# Copyright 2026 the openage authors. See copying.md for legal info.
+
 """
 Phase 0.5F regression tests: ensure the start-up flow never silently
 auto-converts, and that the explicit NameError surface in mission_1 is

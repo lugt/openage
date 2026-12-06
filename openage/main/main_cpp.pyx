@@ -44,6 +44,16 @@ def run_game(args, root_path):
 
         args_cpp.ai_config = getattr(args, "ai_config_json", "").encode("utf-8")
 
+        args_cpp.takeover_ai_config = getattr(args, "takeover_ai_config_json", "").encode("utf-8")
+        args_cpp.replay_save = (getattr(args, "replay_save", None) or "").encode("utf-8")
+        args_cpp.play_replay = (getattr(args, "play_replay", None) or "").encode("utf-8")
+        args_cpp.record_replay = (getattr(args, "record_replay", None) or "").encode("utf-8")
+        args_cpp.load_save = (getattr(args, "load_save", None) or "").encode("utf-8")
+        args_cpp.save_player = getattr(args, "save_player", None) or 0
+        takeover_at = getattr(args, "takeover_at", None)
+        args_cpp.takeover_at = -1 if takeover_at is None else takeover_at
+        args_cpp.replay_player = getattr(args, "replay_player", None) or 0
+
         # mods
         if args.modpacks is not None:
             args_cpp.mods = args.modpacks

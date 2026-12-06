@@ -1,3 +1,5 @@
+# Copyright 2026 the openage authors. See copying.md for legal info.
+
 """
 Mission-pack writer (P2.3 + P2.7).
 

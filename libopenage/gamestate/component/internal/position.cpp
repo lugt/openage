@@ -2,6 +2,8 @@
 
 #include "position.h"
 
+#include <utility>
+
 #include "gamestate/component/types.h"
 #include "gamestate/definitions.h"
 #include "util/fixed_point.h"
@@ -61,6 +63,12 @@ const curve::Segmented<coord::phys_angle_t> &Position::get_angles() const {
 void Position::set_angle(const time::time_t &time, const coord::phys_angle_t &angle) {
 	auto old_angle = this->angle.get(time);
 	this->angle.set_last_jump(time, old_angle, angle);
+}
+
+void Position::restore_curves(std::vector<curve::Keyframe<coord::phys3>> positions,
+                              std::vector<curve::Keyframe<coord::phys_angle_t>> angles) {
+	this->position.restore_keyframes(std::move(positions));
+	this->angle.restore_keyframes(std::move(angles));
 }
 
 } // namespace openage::gamestate::component

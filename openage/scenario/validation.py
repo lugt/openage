@@ -1,3 +1,5 @@
+# Copyright 2026 the openage authors. See copying.md for legal info.
+
 """
 IR validator (P2.2).
 

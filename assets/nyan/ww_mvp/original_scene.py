@@ -658,10 +658,18 @@ def prepare_gameplay_graphics(original, de2_base, catalog, civilizations):
         workers = [
             task["working_graphic_id"]
             for unit in units
-            if unit and unit["class_"] == 4
+            if unit and unit["class_"] == 4 and unit.get("id_") in (118, 212)
             for task in (unit.get("bird") or {}).get("tasks", [])
             if task["action_type"] == 101 and task["working_graphic_id"] >= 0
         ]
+        if not workers:
+            workers = [
+                task["working_graphic_id"]
+                for unit in units
+                if unit and unit["class_"] == 4
+                for task in (unit.get("bird") or {}).get("tasks", [])
+                if task["action_type"] == 101 and task["working_graphic_id"] >= 0
+            ]
         if not workers:
             raise ValueError(f"Missing construction animation for civilization {civilization}")
         stem = f"construct_{group}_villager" if group else "construct_villager"

@@ -38,7 +38,7 @@ import pathlib
 
 import pytest
 
-from openage.scenario.dumps import load_scenario_dump, DEFAULT_DUMP_DIR
+from openage.scenario.dumps import DEFAULT_DUMP_DIR, load_scenario_dump
 from openage.scenario.ir import (
     EntityPlacement,
     InvalidIR,
@@ -47,7 +47,6 @@ from openage.scenario.ir import (
     ScenarioDefinition,
     TriggerCondition,
     TriggerDefinition,
-    TriggerEffect,
     VictoryDefinition,
 )
 from openage.scenario.loader import LoadError, load_scenario
@@ -459,7 +458,6 @@ def test_regenerated_dump_matches_committed_p1_dump(
     green as P2 replaces the manual dumps with the auto-generated
     ones. We only compare the structural fields; the source status
     metadata differs by design."""
-    from openage.scenario.ir import ScenarioDefinition as SD
     s = _mission1_scenario()
     write_mission_pack(s, tmp_path)
 

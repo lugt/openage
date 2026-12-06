@@ -151,7 +151,7 @@ void cancel_non_transport_orders(
 		entity->building_site = 0;
 	}
 	if (auto gather = entity->try_get_component_as<component::Gather>(component_t::GATHER)) {
-		++gather->order;
+		gather->cancel_order();
 	}
 	if (auto attack = entity->try_get_component_as<component::Attack>(component_t::ATTACK)) {
 		attack->stop_attack();

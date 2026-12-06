@@ -99,6 +99,79 @@ void SendCommandHandler::invoke(openage::event::EventLoop &loop,
 		}
 		return false;
 	});
+	if (command_type == component::command::command_t::SET_RALLY) {
+		const auto dest = params.get("target", coord::phys3{0, 0, 0});
+		const auto target_entity_id = params.get("target_id", gamestate::entity_id_t{0});
+		bool set_any = false;
+		player_id_t rally_owner = has_issuer ? issuer : 0;
+		for (auto id : ids) {
+			const auto entity = gstate->get_game_entity(id);
+			if (not entity->has_component(component::component_t::PRODUCTION)
+			    and std::ranges::none_of(entity->action_options, [](const ActionOption &opt) {
+				    return opt.kind == ActionKind::Train;
+			    })) {
+				continue;
+			}
+			entity->rally_point = {true, dest, target_entity_id};
+			set_any = true;
+			if (rally_owner == 0) {
+				if (const auto ow = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)) {
+					rally_owner = ow->get_owners().get(time);
+				}
+			}
+		}
+		if (set_any) {
+			gstate->add_ground_marker(dest, true, rally_owner);
+			gstate->emit_audio_cue("ui.gatherpoint_set", dest, true, rally_owner);
+		}
+		return;
+	}
+	if (not ids.empty() and command_type == component::command::command_t::MOVE) {
+		const auto dest = params.get("target", coord::phys3{0, 0, 0});
+		const player_id_t marker_owner = has_issuer ? issuer : 0;
+		gstate->add_ground_marker(dest, false, marker_owner);
+		gstate->emit_audio_cue("ui.button_soft", dest, true, marker_owner);
+	}
+	if (not ids.empty()
+	    and (command_type == component::command::command_t::MOVE
+	         or command_type == component::command::command_t::ATTACK)) {
+		if (auto first = gstate->get_game_entity(ids.front())) {
+			player_id_t cmd_owner = has_issuer ? issuer : 0;
+			if (cmd_owner == 0) {
+				if (auto ow = first->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)) {
+					cmd_owner = ow->get_owners().get(time);
+				}
+			}
+			const auto &def = first->definition;
+			std::string arch = "unit.infantry";
+			if (def.find("Villager") != std::string::npos) {
+				arch = "unit.villager";
+			}
+			else if (def.find("Knight") != std::string::npos or def.find("Cavalry") != std::string::npos
+			         or def.find("Scout") != std::string::npos or def.find("Camel") != std::string::npos) {
+				arch = "unit.cavalry";
+			}
+			else if (def.find("Archer") != std::string::npos or def.find("Skirmisher") != std::string::npos) {
+				arch = "unit.archer";
+			}
+			else if (def.find("Monk") != std::string::npos) {
+				arch = "unit.monk";
+			}
+			else if (def.find("Ram") != std::string::npos or def.find("Mangonel") != std::string::npos
+			         or def.find("Trebuchet") != std::string::npos) {
+				arch = "unit.siege";
+			}
+			else if (def.find("Ship") != std::string::npos or def.find("Galley") != std::string::npos
+			         or def.find("Transport") != std::string::npos) {
+				arch = "unit.ship";
+			}
+			gstate->emit_audio_cue(
+				arch + (command_type == component::command::command_t::ATTACK ? ".attack_order" : ".move"),
+				coord::phys3{0, 0, 0},
+				false,
+				cmd_owner);
+		}
+	}
 	for (auto id : ids) {
 		auto entity = gstate->get_game_entity(id);
 		++entity->repair_order;
@@ -124,7 +197,7 @@ void SendCommandHandler::invoke(openage::event::EventLoop &loop,
 				entity->building_site = 0;
 			}
 			if (auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER)) {
-				++gather->order;
+				gather->cancel_order();
 			}
 			if (auto attack = entity->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
 				attack->stop_attack();
@@ -148,7 +221,7 @@ void SendCommandHandler::invoke(openage::event::EventLoop &loop,
 			++entity->heal_order;
 			++entity->construction_order;
 			if (auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER)) {
-				++gather->order;
+				gather->cancel_order();
 			}
 			if (auto attack = entity->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
 				attack->stop_attack();
@@ -250,7 +323,7 @@ void SendCommandHandler::invoke(openage::event::EventLoop &loop,
 		    gather and (command_type == component::command::command_t::MOVE
 		                or command_type == component::command::command_t::ATTACK
 		                or command_type == component::command::command_t::IDLE)) {
-			++gather->order;
+			gather->cancel_order();
 		}
 		switch (command_type) {
 		case component::command::command_t::IDLE: {

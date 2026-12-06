@@ -10,6 +10,8 @@ networking or scripting, are handled as separate subsystems.
 1. [Architecture](#architecture)
 2. [Workflow](#workflow)
 
+See [Multiplayer simulation](multiplayer.md) for the headless match driver and per-seat views.
+
 
 ## Architecture
 
@@ -65,6 +67,17 @@ With converted campaign assets, `bin/run test testing::movement_replanning` chec
 ## Player scores
 
 See [Player scores](scoring.md) for the original resource-value formula, event accounting and leaderboard publication.
+
+## Resource gathering
+
+Right-click a resource with a selected villager to gather it.
+Trees must be felled and herdable or hunted animals must be killed before they yield resources.
+Each source starts with the amount specified by its game data.
+The gather ability's rate determines the simulation time needed to transfer one unit from the source to the villager.
+When the villager fills their carrying capacity or exhausts the source, they return to a reachable completed drop site that accepts the cargo.
+Right-click a compatible drop site to deliver a partial load.
+Resources enter the player's stockpile on delivery.
+The bottom selection panel shows the selected villager's cargo or the selected source's remaining amount.
 
 ## Computer players
 

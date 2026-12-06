@@ -74,10 +74,11 @@ public:
 	 *
 	 * @param stream the stream to mix with
 	 * @param length the number of values that should be mixed
+	 * @param gain_scale additional [0, 256] gain factor (e.g. category * master)
 	 *
 	 * @returns if the sound was finished and should no longer be played.
 	 */
-	bool mix_audio(int32_t *stream, int length);
+	bool mix_audio(int32_t *stream, int length, int32_t gain_scale = 256);
 };
 
 

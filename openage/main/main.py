@@ -25,6 +25,15 @@ def init_subparser(cli: ArgumentParser):
     )
 
     cli.add_argument("--ai-config", help="JSON computer-player profiles; AI is disabled by default")
+    replay = cli.add_mutually_exclusive_group()
+    replay.add_argument("--record-replay", metavar="FILE", help="export a native replay on exit")
+    replay.add_argument("--play-replay", metavar="FILE", help="play a native replay")
+    replay.add_argument("--load-save", metavar="FILE", help="continue a native save in its original scenario")
+    cli.add_argument("--save-player", type=int, metavar="ID", help="control this player when opening a save")
+    cli.add_argument("--replay-player", type=int, metavar="ID", help="view and take over this player")
+    cli.add_argument("--takeover-ai-config", metavar="FILE", help="JSON replacement AI profiles on takeover")
+    cli.add_argument("--takeover-at", type=float, metavar="SECONDS", help="take over at this game time")
+    cli.add_argument("--replay-save", metavar="FILE", help="save the state reached by headless playback")
     cli.add_argument("--headless", action="store_true", help="run without displaying graphics")
     cli.add_argument(
         "--ignore-user-input",
@@ -141,7 +150,32 @@ def main(args, error):
     and jumps into the C++ main method.
     """
     # pylint: disable=too-many-locals
-    del error  # unused
+    if args.save_player is not None and (
+        not args.load_save or not 0 <= args.save_player <= 0xFFFFFFFF
+    ):
+        error("--save-player requires --load-save and a nonnegative player ID")
+    if args.load_save and args.ai_config:
+        error("--load-save requires a checkpoint without active AI")
+    if args.takeover_at is not None or args.replay_player is not None:
+        if not args.play_replay:
+            error("--takeover-at and --replay-player require --play-replay")
+    if args.takeover_at is not None:
+        from math import isfinite
+
+        if not isfinite(args.takeover_at) or args.takeover_at < 0:
+            error("--takeover-at must be a finite, nonnegative time")
+        if args.headless and not args.replay_save:
+            error("headless --takeover-at requires --replay-save")
+    if args.replay_player is not None and not 0 <= args.replay_player <= 0xFFFFFFFF:
+        error("--replay-player must be a nonnegative player ID")
+    if args.takeover_ai_config and (not args.play_replay or args.headless):
+        error("--takeover-ai-config requires playback in a game window")
+    if args.replay_save and (not args.headless or not args.play_replay):
+        error("--replay-save requires --headless and --play-replay")
+    if args.headless and args.record_replay:
+        error("--record-replay requires a game window")
+    if args.play_replay and args.ai_config:
+        error("--play-replay uses the AI configuration stored in the replay")
 
     # we have to import stuff inside the function
     # as it depends on generated/compiled code
@@ -284,7 +318,7 @@ def main(args, error):
 
         args.modpacks = [modpack.encode("utf-8") for modpack in args.modpacks]
 
-    elif args.show_prompts:
+    elif args.show_prompts and not (args.play_replay or args.load_save):
         args.modpacks = [query_modpack(list(playable_modpacks.keys())).encode("utf-8")]
 
     else:
@@ -390,8 +424,11 @@ def main(args, error):
         info("Initial entities: 3 (PlayerVillager, PlayerTownCenter, EnemyVillager)")
 
     # start the game, continue in main_cpp.pyx!
-    if args.ai_config:
+    if args.ai_config or args.takeover_ai_config:
         from pathlib import Path
 
-        args.ai_config_json = Path(args.ai_config).read_text(encoding="utf-8")
+        if args.ai_config:
+            args.ai_config_json = Path(args.ai_config).read_text(encoding="utf-8")
+        if args.takeover_ai_config:
+            args.takeover_ai_config_json = Path(args.takeover_ai_config).read_text(encoding="utf-8")
     return run_game(args, root)

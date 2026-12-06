@@ -1,3 +1,5 @@
+# Copyright 2026 the openage authors. See copying.md for legal info.
+
 """
 Loader and validator for the P1 Mission 1 feasibility dump.
 

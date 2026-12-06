@@ -88,7 +88,9 @@ void simulation_demo_53(const util::Path &path) {
         require(units(109,0).size() == 1, "Gaia village ownership transfer");
         auto enemies=units(74,1); require(enemies.size() == 3, "source English counterattack");
         for (const auto target : enemies) {
-            std::erase_if(army,[&](auto id){return not state->has_game_entity(id) or state->get_game_entity(id)->is_dead();});
+			std::erase_if(army, [&](auto id) {
+				return not state->has_game_entity(id) or state->get_game_entity(id)->is_dead();
+			});
             send(component::command::command_t::ATTACK,army,{0,0,0},target); advance(150);
         }
         advance(40);

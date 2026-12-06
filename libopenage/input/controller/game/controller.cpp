@@ -313,13 +313,11 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 		auto mouse_pos = args.mouse.to_phys3(camera);
 		event::EventHandler::param_map::map_t params{
 			{"position", mouse_pos},
-			{"owner", controller->get_controlled()},
+			{"owner", gamestate::player_id_t{controller->get_controlled()}},
 		};
 
-		auto event = simulation->get_event_loop()->create_event(
+		auto event = simulation->submit_player_event(
 			"game.spawn_entity",
-			simulation->get_spawner(),
-			simulation->get_game()->get_state(),
 			time_loop->get_clock()->get_time(),
 			params);
 		return event;
@@ -358,8 +356,8 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 						}
 					}
 					if (not builders.empty()) {
-						return simulation->get_event_loop()->create_event(
-							"game.economy_action", simulation->get_commander(), state, now, {
+						return simulation->submit_player_event(
+							"game.economy_action", now, {
 								{"actor", builders.front()}, {"builders", builders}, {"site", resource_id},
 								{"issuer", gamestate::player_id_t{viewer}},
 							});
@@ -368,6 +366,7 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 				if ((not build or not build->is_under_construction()) and not resource->is_dead()
 				    and not resource->drop_containers.empty()) {
 					std::shared_ptr<event::Event> last;
+					bool issued = false;
 					for (auto id : selected_ids) {
 						if (not state->has_game_entity(id)) {
 							continue;
@@ -377,19 +376,20 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 							gamestate::component::component_t::GATHER);
 						auto owner = unit->try_get_component_as<gamestate::component::Ownership>(
 							gamestate::component::component_t::OWNERSHIP);
+						const auto cargo = gather ? gather->get_cargo() : gamestate::component::GatherCargo{};
 						if (gather and owner and not unit->is_dead() and not unit->is_embarked()
 						    and owner->get_owners().get(now) == viewer
-						    and gather->carried_amount > 0
-						    and std::ranges::find(resource->drop_containers, gather->carried_container) != resource->drop_containers.end()) {
-							last = simulation->get_event_loop()->create_event(
-								"game.gather", simulation->get_commander(), state, now, {
+						    and cargo.amount > 0
+						    and std::ranges::find(resource->drop_containers, cargo.container) != resource->drop_containers.end()) {
+							last = simulation->submit_player_event(
+								"game.gather", now, {
 									{"worker_id", id},
-									{"resource_id", gather->target_spot_id},
 									{"manual_depot", resource_id},
 								});
+							issued = true;
 						}
 					}
-					if (last) {
+					if (issued) {
 						return last;
 					}
 				}
@@ -411,8 +411,8 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 						}
 					}
 					if (not passengers.empty()) {
-						return simulation->get_event_loop()->create_event(
-							"game.send_command", simulation->get_commander(), state, now, {
+						return simulation->submit_player_event(
+							"game.send_command", now, {
 								{"type", gamestate::component::command::command_t::EMBARK},
 								{"target_id", resource_id},
 								{"entity_ids", passengers},
@@ -434,8 +434,8 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 							}
 						}
 						if (not healers.empty()) {
-							return simulation->get_event_loop()->create_event(
-								"game.send_command", simulation->get_commander(), state, now, {
+							return simulation->submit_player_event(
+								"game.send_command", now, {
 									{"type", gamestate::component::command::command_t::HEAL},
 									{"target_id", resource_id},
 									{"entity_ids", healers},
@@ -475,8 +475,8 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 						}
 					}
 					if (not traders.empty()) {
-						return simulation->get_event_loop()->create_event(
-							"game.send_command", simulation->get_commander(), state, now, {
+						return simulation->submit_player_event(
+							"game.send_command", now, {
 								{"type", gamestate::component::command::command_t::TRADE},
 								{"target_id", resource_id},
 								{"entity_ids", traders},
@@ -485,7 +485,7 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 					}
 				}
 			}
-			if (resource->resource_spot.has_value()) {
+			if (resource->resource_spot and resource->resource_spot->remaining > 0) {
 				std::vector<gamestate::entity_id_t> workers;
 				for (auto id : selected_ids) {
 					if (not state->has_game_entity(id)) {
@@ -507,8 +507,8 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 						{"type", gamestate::component::command::command_t::GATHER},
 						{"target_id", resource_id}, {"entity_ids", workers}, {"issuer", gamestate::player_id_t{viewer}},
 					};
-					return simulation->get_event_loop()->create_event(
-						"game.send_command", simulation->get_commander(), state, now, params);
+					return simulation->submit_player_event(
+						"game.send_command", now, params);
 				}
 			}
 		}
@@ -518,8 +518,8 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 				{"entity_ids", action.actors}, {"center_x", pick.world_x}, {"center_y", pick.world_y},
 				{"issuer", gamestate::player_id_t{viewer}},
 			};
-			return simulation->get_event_loop()->create_event(
-				"game.group_move", simulation->get_commander(), state, now, formation);
+			return simulation->submit_player_event(
+				"game.group_move", now, formation);
 		}
 
 		event::EventHandler::param_map::map_t params;
@@ -540,17 +540,47 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 			break;
 		case SemanticActionKind::NO_OP:
 		case SemanticActionKind::REJECTED:
-		case SemanticActionKind::UNSUPPORTED:
+		case SemanticActionKind::UNSUPPORTED: {
+			std::vector<gamestate::entity_id_t> rally_buildings;
+			for (auto id : selected_ids) {
+				if (not state->has_game_entity(id)) {
+					continue;
+				}
+				const auto unit = state->get_game_entity(id);
+				const auto own = unit->try_get_component_as<gamestate::component::Ownership>(
+					gamestate::component::component_t::OWNERSHIP);
+				const auto bld = unit->try_get_component_as<gamestate::component::Build>(
+					gamestate::component::component_t::BUILD);
+				if (not unit->is_dead() and own and own->get_owners().get(now) == viewer
+				    and bld and not bld->is_under_construction()
+				    and (unit->has_component(gamestate::component::component_t::PRODUCTION)
+				         or std::ranges::any_of(unit->action_options, [](const gamestate::ActionOption &opt) {
+					         return opt.kind == gamestate::ActionKind::Train;
+				         }))) {
+					rally_buildings.push_back(id);
+				}
+			}
+			if (not rally_buildings.empty()) {
+				event::EventHandler::param_map::map_t rally_params{
+					{"type", gamestate::component::command::command_t::SET_RALLY},
+					{"target", mouse_pos},
+					{"entity_ids", rally_buildings},
+					{"issuer", gamestate::player_id_t{viewer}},
+				};
+				if (pick.has_entity) {
+					rally_params.emplace("target_id", pick.entity);
+				}
+				return simulation->submit_player_event("game.send_command", now, rally_params);
+			}
 			log::log(DBG << "RMB context action " << action.kind_string()
 			             << ": " << action.reason);
 			return std::shared_ptr<event::Event>{nullptr};
 		}
+		}
 
 		params.emplace("issuer", gamestate::player_id_t{viewer});
-		return simulation->get_event_loop()->create_event(
+		return simulation->submit_player_event(
 			"game.send_command",
-			simulation->get_commander(),
-			state,
 			now,
 			params);
 	}};

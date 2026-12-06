@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -142,6 +143,14 @@ private:
 
 	/** The background loading job group. */
 	job::JobGroup loading_job_group;
+
+	/** Serializes access to loader and chunk maps. */
+	std::mutex loader_mutex;
+
+	/** Synchronous single-chunk cache when no JobManager is attached. */
+	size_t sync_chunk_index;
+	size_t sync_chunk_valid;
+	std::vector<int16_t> sync_buffer;
 };
 
 } // namespace audio

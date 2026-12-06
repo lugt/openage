@@ -376,6 +376,11 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 							{"hit_radius", hit_radius},
 							{"splash_radius", spec.splash_radius},
 						});
+						gstate->emit_audio_cue(
+							spec.splash_radius > 0.0 ? "combat.siege" : "combat.arrow",
+							attacker_pos,
+							true,
+							killer_id);
 					}
 					auto next_hit = time + time::time_t::from_double(attack_comp->get_cooldown());
 					attack_comp->set_next_attack_time(next_hit);
@@ -398,6 +403,25 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 					};
 					loop.create_event("game.apply_discrete_effect",
 					                  target, state, time, effect_params);
+					{
+						gstate->emit_audio_cue("combat.melee", target_pos, true, killer_id);
+
+						if (auto victim_entity = gstate->get_game_entity(resolved_target)) {
+							if (auto victim_owner = victim_entity->try_get_component_as<component::Ownership>(
+								    component::component_t::OWNERSHIP)) {
+								auto victim_pid = victim_owner->get_owners().get(time);
+								if (victim_pid != 0 and victim_pid != killer_id) {
+									bool is_town = victim_entity->has_component(component::component_t::BUILD)
+									    or victim_entity->definition.find("Villager") != std::string::npos;
+									gstate->emit_audio_cue(
+										is_town ? "ui.under_attack_town" : "ui.under_attack",
+										target_pos,
+										false,
+										victim_pid);
+								}
+							}
+						}
+					}
 					log::log(MSG(info) << "AttackHandler: hit attacker=" << attacker_id
 					                   << " target=" << resolved_target
 					                   << " damage=" << damage

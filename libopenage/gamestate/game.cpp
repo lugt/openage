@@ -72,7 +72,7 @@ static void record_slow_file(double sec, const std::string &path) {
     // Cap to top 20 by duration desc.
     if (slow_files.size() > 200) {
         std::sort(slow_files.begin(), slow_files.end(),
-                  [](const SlowFile &a, const SlowFile &b){ return a.sec > b.sec; });
+                  [](const SlowFile &a, const SlowFile &b) { return a.sec > b.sec; });
         slow_files.resize(20);
     }
 }

@@ -3,6 +3,7 @@
 module;
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <map>
@@ -72,8 +73,9 @@ public:
 	           std::shared_ptr<event::EconomyActionHandler> production,
 	           const std::set<player_id_t> &computer_players,
 	           std::shared_ptr<openage::scenario::trigger::TriggerRuntime> triggers = nullptr,
-	           std::optional<MissionPlan> mission_plan = std::nullopt) :
-		OnceEventHandler{"game.ai." + std::to_string(settings.player)},
+	           std::optional<MissionPlan> mission_plan = std::nullopt,
+	           bool replacement = false) :
+		OnceEventHandler{"game.ai." + std::to_string(settings.player) + (replacement ? ".takeover" : "")},
 		settings{std::move(settings)},
 		production{std::move(production)},
 		budget{this->settings.actions_per_minute, this->settings.actions_per_second},
@@ -97,11 +99,15 @@ public:
 	}
 
 	void invoke(openage::event::EventLoop &loop, const std::shared_ptr<openage::event::EventEntity> &target, const std::shared_ptr<openage::event::State> &state, const time::time_t &at, const param_map &params) override {
+		if (this->released) {
+			return;
+		}
 		if (params.check_type<std::string>("recorded")) {
 			this->replay(params.get("recorded", std::string{}), loop, target, state);
 			return;
 		}
 		const auto started = std::chrono::steady_clock::now();
+		const auto cpu_started = thread_cpu_us();
 		const auto game = std::static_pointer_cast<GameState>(state);
 		ENSURE(game != nullptr, "AI invoke requires non-null GameState.");
 		ENSURE(game->get_map() != nullptr, "AI invoke requires non-null Map.");
@@ -125,11 +131,11 @@ public:
 			const int64_t ready_ms = this->budget.next_available_ms(ms);
 			if (ms + this->settings.reaction_ms < ready_ms) {
 				const int64_t wake_ms = std::max<int64_t>(ms + 250, ready_ms - this->settings.reaction_ms);
-				loop.create_event("game.ai." + std::to_string(this->settings.player), target, state,
+				loop.create_event(this->id(), target, state,
 				                  time::time_t::from_double(wake_ms / 1000.0));
 				const auto finished = std::chrono::steady_clock::now();
 				const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(finished - started).count();
-				this->telemetry.record_invoke(elapsed);
+				this->telemetry.record_invoke(elapsed, elapsed_cpu_us(cpu_started));
 				return;
 			}
 		}
@@ -410,12 +416,12 @@ public:
 				}
 				delay = this->policy->next_idle_delay_ms(this->consecutive_idle);
 			}
-			loop.create_event("game.ai." + std::to_string(this->settings.player), target, state,
+			loop.create_event(this->id(), target, state,
 			                  at + time::time_t::from_double(delay / 1000.0));
 		}
 		const auto finished = std::chrono::steady_clock::now();
 		const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(finished - started).count();
-		this->telemetry.record_invoke(elapsed);
+		this->telemetry.record_invoke(elapsed, elapsed_cpu_us(cpu_started));
 		if (finished - this->report_at >= std::chrono::seconds{10}) {
 			log::log(INFO << this->telemetry.format_periodic_perf(this->sequence));
 			this->report_at = finished;
@@ -489,6 +495,19 @@ public:
 		}
 	}
 
+	void release() {
+		this->released = true;
+		this->pending.reset();
+	}
+
+	bool active() const {
+		return not this->released;
+	}
+
+	void set_computer_players(const std::set<player_id_t> &players) {
+		this->computer_players = players;
+	}
+
 	player_id_t player_id() const {
 		return this->settings.player;
 	}
@@ -538,6 +557,7 @@ private:
 	int64_t sequence = 0;
 	int consecutive_idle = 0;
 	uint64_t last_seen_epoch = 0;
+	std::atomic<bool> released{false};
 	std::optional<Order> pending;
 	std::deque<std::string> lines;
 	std::chrono::steady_clock::time_point report_at{std::chrono::steady_clock::now()};
@@ -557,7 +577,8 @@ std::vector<std::shared_ptr<openage::event::EventHandler>> configure(
 	const std::shared_ptr<openage::event::EventEntity> &target,
 	const std::shared_ptr<GameState> &state,
 	const std::shared_ptr<event::EconomyActionHandler> &production,
-	std::shared_ptr<openage::scenario::trigger::TriggerRuntime> triggers = nullptr) {
+	std::shared_ptr<openage::scenario::trigger::TriggerRuntime> triggers = nullptr,
+	bool replacement = false) {
 	const auto parsed = util::json::parse(json);
 	const auto &config = parsed.has("ai") ? parsed.at("ai") : parsed;
 	if (not config.is_object() or not config.at("players").is_array()) {
@@ -568,6 +589,10 @@ std::vector<std::shared_ptr<openage::event::EventHandler>> configure(
 		if (key != "players" and key != "population_limit") {
 			throw Error{MSG(err) << "Unknown AI configuration field: " << key};
 		}
+	}
+	if (replacement) {
+		ENSURE(not config.has("population_limit") and not parsed.has("ai_replay_operations"),
+		       "Replacement AI configuration accepts player profiles only");
 	}
 	std::vector<std::shared_ptr<openage::event::EventHandler>> result;
 	std::set<player_id_t> players;
@@ -611,7 +636,10 @@ std::vector<std::shared_ptr<openage::event::EventHandler>> configure(
 			mission_plan = std::move(it->second);
 		}
 		result.push_back(std::make_shared<Controller>(
-			std::move(settings), production, players, triggers, std::move(mission_plan)));
+			std::move(settings), production, players, triggers, std::move(mission_plan), replacement));
+	}
+	if (replacement) {
+		return result;
 	}
 	if (config.has("population_limit")) {
 		state->set_population_limit(config.at("population_limit").as_int());
@@ -636,6 +664,62 @@ std::vector<std::shared_ptr<openage::event::EventHandler>> configure(
 		}
 	}
 	return result;
+}
+
+/** Stop the selected AI from submitting future orders, preserving issued game orders. */
+void release_player(const std::vector<std::shared_ptr<openage::event::EventHandler>> &controllers,
+                    player_id_t player) {
+	for (const auto &handler : controllers) {
+		const auto controller = std::static_pointer_cast<Controller>(handler);
+		if (controller->player_id() == player) {
+			controller->release();
+		}
+	}
+}
+
+/** Check whether an installed controller can still issue orders. */
+bool has_active_players(const std::vector<std::shared_ptr<openage::event::EventHandler>> &controllers) {
+	return std::ranges::any_of(controllers, [](const auto &handler) {
+		return std::static_pointer_cast<Controller>(handler)->active();
+	});
+}
+
+/** Attach new controllers at the branch point and retire their predecessors. */
+void activate_replacements(
+	const std::vector<std::shared_ptr<openage::event::EventHandler>> &originals,
+	const std::vector<std::shared_ptr<openage::event::EventHandler>> &replacements,
+	player_id_t human,
+	const std::shared_ptr<openage::event::EventLoop> &loop,
+	const std::shared_ptr<openage::event::EventEntity> &target,
+	const std::shared_ptr<GameState> &state,
+	time::time_t at) {
+	std::set<player_id_t> players;
+	for (const auto &handler : replacements) {
+		const auto player = std::static_pointer_cast<Controller>(handler)->player_id();
+		if (player != human) {
+			release_player(originals, player);
+			players.insert(player);
+		}
+	}
+	for (const auto &handler : originals) {
+		const auto controller = std::static_pointer_cast<Controller>(handler);
+		if (controller->active()) {
+			players.insert(controller->player_id());
+		}
+	}
+	for (const auto &handler : originals) {
+		std::static_pointer_cast<Controller>(handler)->set_computer_players(players);
+	}
+	for (const auto &handler : replacements) {
+		const auto controller = std::static_pointer_cast<Controller>(handler);
+		if (controller->player_id() == human) {
+			controller->release();
+		}
+		else {
+			controller->set_computer_players(players);
+			loop->create_event(handler, target, state, at);
+		}
+	}
 }
 
 /** Bounded canonical operation log; callers compare independent player streams in ID order. */
@@ -681,11 +765,15 @@ std::string perf_report(const std::vector<std::shared_ptr<openage::event::EventH
 	out << "{\"players\":[";
 	bool first = true;
 	for (const auto &handler : controllers) {
+		const auto controller = std::static_pointer_cast<Controller>(handler);
+		if (not controller->active()) {
+			continue;
+		}
 		if (not first) {
 			out << ",";
 		}
 		first = false;
-		out << std::dynamic_pointer_cast<Controller>(handler)->perf_json();
+		out << controller->perf_json();
 	}
 	out << "]}";
 	return out.str();

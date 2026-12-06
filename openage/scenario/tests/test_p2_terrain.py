@@ -43,12 +43,10 @@ import pytest
 
 from openage.scenario.ir import MapDefinition
 from openage.scenario.terrain import (
-    TerrainChunk,
     TerrainSnapshot,
     TerrainSnapshotError,
     default_passability_table,
 )
-
 
 # Default 8x8 chunk size matches Mission 1's chunk grid (16x16 -> 4).
 CHUNK_SIZE = 8

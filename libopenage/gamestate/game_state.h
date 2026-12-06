@@ -2,9 +2,12 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <limits>
 #include <memory>
 #include <map>
+#include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <optional>
@@ -48,6 +51,13 @@ enum class DiplomaticStance { Self, Ally, Neutral, Enemy };
 
 class Map;
 class Player;
+
+struct AudioCueEvent {
+	std::string cue;
+	coord::phys3 position{0, 0, 0};
+	bool positional{true};
+	player_id_t owner{0};
+};
 
 struct ActiveProjectile {
 	uint64_t id = 0;
@@ -97,6 +107,32 @@ public:
 	 * @param entity New game entity.
 	 */
 	void add_game_entity(const std::shared_ptr<GameEntity> &entity);
+
+	void set_audio_events_enabled(bool enabled) {
+		this->audio_events_enabled.store(enabled, std::memory_order_relaxed);
+	}
+
+	void emit_audio_cue(std::string cue,
+	                    const coord::phys3 &position = coord::phys3{0, 0, 0},
+	                    bool positional = true,
+	                    player_id_t owner = 0) {
+		if (not this->audio_events_enabled.load(std::memory_order_relaxed)) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock{this->audio_events_mutex};
+		if (this->pending_audio_cues.size() >= 64) {
+			return;
+		}
+		this->pending_audio_cues.push_back(AudioCueEvent{
+			std::move(cue), position, positional, owner});
+	}
+
+	std::vector<AudioCueEvent> drain_audio_cues() {
+		std::lock_guard<std::mutex> lock{this->audio_events_mutex};
+		std::vector<AudioCueEvent> out;
+		out.swap(this->pending_audio_cues);
+		return out;
+	}
 
 	/**
 	 * Add a new player to the index.
@@ -192,7 +228,9 @@ public:
 	/** Resource value of an entity in its owner's current technology view. */
 	int64_t entity_score_value(const GameEntity &entity, player_id_t owner);
 	/** Credit a destroyed or converted enemy; the caller gates duplicate events. */
-	void record_enemy_loss(entity_id_t target, player_id_t killer, time::time_t at);
+	void record_enemy_loss(entity_id_t target, player_id_t killer, time::time_t at, bool killed = false);
+	/** Include match HUD entity totals in subsequent economy snapshots. */
+	void enable_match_statistics(bool enabled) { this->match_statistics = enabled; }
 	struct ActionFeedback {
 		std::string message;
 		uint64_t seq = 0;
@@ -201,6 +239,15 @@ public:
 	std::string action_feedback(player_id_t player) const;
 	ActionFeedback action_feedback_event(player_id_t player) const;
 	void set_action_feedback(player_id_t player, std::string message, bool is_error = false);
+
+	struct GroundMarker {
+		coord::phys3 position;
+		std::chrono::steady_clock::time_point created_at;
+		bool is_rally = false;
+		player_id_t owner = 0;
+	};
+	void add_ground_marker(coord::phys3 position, bool is_rally, player_id_t owner);
+	std::vector<GroundMarker> active_ground_markers(std::chrono::milliseconds max_age = std::chrono::milliseconds{650});
 
 	MarketPriceState get_market_state() const;
 	void set_market_state(const MarketPriceState &next);
@@ -382,9 +429,11 @@ private:
 	std::unordered_map<player_id_t, time::time_t> player_visibility_updated_at;
 	std::unordered_map<player_id_t, PlayerEconomy> player_economies;
 	std::vector<PlayerScore> scores;
+	bool match_statistics{false};
 	std::unordered_map<nyan::fqon_t, nyan::fqon_t> score_costs;
 	bool score_costs_initialized = false;
 	std::unordered_map<player_id_t, ActionFeedback> economy_feedback;
+	std::vector<GroundMarker> ground_markers;
 	uint64_t next_feedback_seq = 1;
 	mutable std::shared_mutex economy_mutex;
 	std::optional<time::time_t> economies_updated_at;
@@ -412,6 +461,10 @@ private:
 	 * without joining the friend chain through GameSimulation.
 	 */
 	std::shared_ptr<openage::event::EventLoop> event_loop;
+
+	std::atomic<bool> audio_events_enabled{false};
+	mutable std::mutex audio_events_mutex;
+	std::vector<AudioCueEvent> pending_audio_cues;
 };
 } // namespace gamestate
 } // namespace openage

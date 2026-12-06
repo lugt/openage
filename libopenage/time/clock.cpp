@@ -2,6 +2,7 @@
 
 #include "clock.h"
 
+#include <algorithm>
 #include <thread>
 
 #include "log/log.h"
@@ -59,6 +60,9 @@ void Clock::update_time() {
 				this->sim_time += this->speed * passed.count();
 				this->sim_real_time += passed.count();
 			}
+			if (this->replay_end) {
+				this->sim_time = std::min(this->sim_time, *this->replay_end * 1000);
+			}
 			this->last_check = now;
 			// TODO: Stop clock if it reaches 0.0s with negative speed?
 		}
@@ -73,6 +77,11 @@ time::time_t Clock::get_time() {
 
 	// convert time unit from milliseconds to seconds
 	return this->sim_time / 1000;
+}
+
+void Clock::set_replay_end(std::optional<time::time_t> end) {
+	std::unique_lock lock{this->mutex};
+	this->replay_end = end;
 }
 
 time::time_t Clock::get_real_time() {

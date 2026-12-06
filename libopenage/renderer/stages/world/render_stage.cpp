@@ -90,9 +90,10 @@ void WorldRenderStage::add_render_entity(const std::shared_ptr<RenderEntity> ent
 
 void WorldRenderStage::update() {
 	std::unique_lock lock{this->mutex};
-	// Death is signaled by the simulation thread. Drop draw calls on the
-	// render thread, before the next frame is submitted.
-	auto current_time = this->clock->get_real_time();
+	// Sample simulation-time curves (positions, animations, removals) using
+	// simulation time rather than wall-clock real time so pausing (e.g. Esc
+	// menu) or changing game speed never desynchronizes unit interpolation.
+	auto current_time = this->clock->get_time();
 	std::erase_if(this->render_objects, [this, current_time](const auto &object) {
 		if (not object->is_removed(current_time)) {
 			return false;

@@ -15,6 +15,7 @@ import openage.gamestate.ai;
 import openage.gamestate.commerce;
 import openage.gamestate.island_map;
 import openage.gamestate.naval;
+import openage.gamestate.replay;
 import openage.gamestate.wildlife;
 
 namespace openage {
@@ -85,6 +86,14 @@ void ranged_projectile_hit_dodge_and_ai() {
 	gamestate::ai::tests::ranged_projectile_hit_dodge_and_ai();
 }
 
+void replay_codec() {
+	gamestate::replay::tests::codec();
+}
+
+void replay_takeover() {
+	gamestate::replay::tests::takeover();
+}
+
 void wildlife_neighbors() {
 	gamestate::wildlife::tests::neighbors();
 }
@@ -117,6 +126,10 @@ void work_approach_front_distance_and_slots() {
 	gamestate::tests::work_approach_front_distance_and_slots();
 }
 
+void adjacent_resource_gather_slots() {
+	gamestate::tests::adjacent_resource_gather_slots();
+}
+
 void dynamic_dropoff_selection() {
 	gamestate::tests::dynamic_dropoff_selection();
 }
@@ -143,6 +156,10 @@ void apply_discrete_effect_skips_non_live() {
 	gamestate::tests::apply_discrete_effect_skips_non_live();
 }
 
+void nyan_input_bounds() {
+	gamestate::tests::nyan_input_bounds();
+}
+
 
 void automation_input() {
 	presenter::tests::automation_input();
@@ -160,11 +177,12 @@ void mouse_selection_regression() {
 
 
 void presenter_without_scenario() {
-void nyan_input_bounds() {
-	gamestate::tests::nyan_input_bounds();
+	presenter::tests::without_scenario();
 }
 
-	presenter::tests::without_scenario();
+
+void audio_engine() {
+	presenter::tests::audio_engine();
 }
 
 

@@ -6,6 +6,8 @@
 #include "demo/pong/pong.h"
 #include "demo/presenter/presenter.h"
 
+import openage.presenter.tests;
+
 
 namespace openage::main::tests {
 
@@ -22,6 +24,10 @@ void engine_demo(int demo_id, const util::Path &path) {
 
 	case 2: {
 		interactive::demo(path);
+	} break;
+
+	case 3: {
+		openage::presenter::tests::wallace_mission4_gather_demo(path);
 	} break;
 
 	default:

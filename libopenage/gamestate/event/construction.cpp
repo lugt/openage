@@ -90,6 +90,15 @@ void advance_builders(GameState &game, GameEntity &site, component::Build &build
 		const double multiplier = ((static_cast<double>(build.active_builders.size()) + 2.0) / 3.0) * aegis_mult * tech_mult;
 		const double delta = 100.0 * dt * multiplier / build.build_seconds;
 		apply_progress(site, build, build.exact_progress + delta, time);
+		if (auto pos_comp = site.try_get_component_as<component::Position>(component::component_t::POSITION)) {
+			auto site_pos = pos_comp->get_positions().get(time);
+			if (was_under_construction and not build.is_under_construction()) {
+				game.emit_audio_cue("building.construct", site_pos, true, 0);
+			}
+			else {
+				game.emit_audio_cue("econ.build", site_pos, true, 0);
+			}
+		}
 		if (was_under_construction and not build.is_under_construction()) {
 			game.invalidate_economies();
 		}

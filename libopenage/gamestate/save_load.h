@@ -54,6 +54,10 @@ public:
 	                           const std::string &file_path,
 	                           std::string *error_out = nullptr);
 
+	/** Open a save in a freshly initialized game using the selected human seat. */
+	static bool load_for_play(GameSimulation &sim, const std::string &file_path,
+	                          uint64_t player, std::string *error_out = nullptr);
+
 	static std::vector<SaveSlotInfo> list_saves(const std::string &saves_dir);
 };
 

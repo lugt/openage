@@ -30,7 +30,7 @@ import openage.gamestate.naval;
 namespace openage::gamestate::event {
 namespace {
 
-enum class Phase { Start, Seek, Harvest, Return, Deposit };
+enum class Phase { Start, Seek, Harvest, Collect, Return, Deposit };
 
 const nyan::fqon_t ATTR_HEALTH_FQON = "de2_base.data.util.attribute.types.Health";
 const nyan::fqon_t RES_WOOD_FQON = "de2_base.data.util.resource.types.Wood";
@@ -187,7 +187,7 @@ entity_id_t find_nearby_same_resource(GameState &game,
                                       const coord::phys3 &ref_pos,
                                       entity_id_t exclude_id,
                                       const time::time_t &at,
-                                      double max_radius = 10.0) {
+                                      double max_radius = 12.0) {
 	struct Candidate {
 		entity_id_t id;
 		double score;
@@ -255,11 +255,45 @@ bool should_remove_depleted(const GameEntity &spot) {
 	if (spot.resource_spot and spot.resource_spot->requires_felling) {
 		return true;
 	}
-	return spot.definition.find("fish") != std::string::npos
+	return spot.definition.find("Tree") != std::string::npos
+	    or spot.definition.find("tree") != std::string::npos
+	    or spot.definition.find("fish") != std::string::npos
 	    or spot.definition.ends_with(".FishingTrap")
 	    or spot.definition.ends_with(".BerryBush")
 	    or spot.definition.ends_with(".GoldMine")
 	    or spot.definition.ends_with(".StoneMine");
+}
+
+std::vector<coord::phys3> reserved_gather_slots(const GameState &game,
+                                                const coord::phys3 &spot_pos,
+                                                entity_id_t self_id,
+                                                const time::time_t &at) {
+	std::vector<coord::phys3> reserved;
+	for (const auto &[id, other] : game.get_game_entities()) {
+		if (id == self_id or other->is_dead() or other->is_embarked()) {
+			continue;
+		}
+		const auto other_gather = other->try_get_component_as<component::Gather>(component::component_t::GATHER);
+		if (not other_gather or other_gather->target_spot_id == 0) {
+			continue;
+		}
+		const auto pos = other->try_get_component_as<component::Position>(component::component_t::POSITION);
+		if (not pos) {
+			continue;
+		}
+		const auto cur = pos->get_positions().get(at);
+		const auto future = pos->get_positions().get(at + time::time_t{600});
+		auto near_spot = [&](const coord::phys3 &p) {
+			return std::hypot((p.ne - spot_pos.ne).to_double(), (p.se - spot_pos.se).to_double()) <= 4.0;
+		};
+		if (near_spot(cur)) {
+			reserved.push_back(cur);
+		}
+		if (future != cur and near_spot(future)) {
+			reserved.push_back(future);
+		}
+	}
+	return reserved;
 }
 
 } // namespace
@@ -287,12 +321,14 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 		return;
 	}
 	const auto owner = worker_owner->get_owners().get(time);
-	if (game->get_player(owner)->is_eliminated()) {
+	const auto player = game->get_player(owner);
+	if (player->is_eliminated()) {
 		return;
 	}
+	auto cargo = gather->get_cargo();
 	auto can_deliver = [&](const GameEntity &site) {
 		return not site.is_dead()
-		    and std::ranges::find(site.drop_containers, gather->carried_container) != site.drop_containers.end();
+		    and std::ranges::find(site.drop_containers, cargo.container) != site.drop_containers.end();
 	};
 	auto owned_depot = [&](const std::shared_ptr<GameEntity> &site) {
 		if (not can_deliver(*site)) {
@@ -305,50 +341,43 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 	};
 
 	auto phase = params.get("phase", Phase::Start);
+	const auto manual_depot_id = params.get("manual_depot", entity_id_t{0});
+	if (phase == Phase::Start and manual_depot_id != 0 and spot_id == 0) {
+		spot_id = gather->target_spot_id;
+	}
 	auto spot = (spot_id != 0 and game->has_game_entity(spot_id)) ? game->get_game_entity(spot_id) : nullptr;
 	auto spec = (spot and spot->resource_spot)
 	                ? gather->find_spec(spot->resource_spot->definition)
 	                : std::nullopt;
-	const auto manual_depot_id = params.get("manual_depot", entity_id_t{0});
 
 	if (phase == Phase::Start) {
-		if (manual_depot_id != 0 and gather->carried_amount > 0) {
-			if (auto attack = worker->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
-				attack->stop_attack();
-			}
-			++gather->order;
-			++worker->construction_order;
-			if (worker->building_site != 0) {
-				loop.create_event("game.construction", target, state, time, {
-					{"entity_id", worker->building_site}, {"worker", worker_id}, {"depart", true},
-				});
-				worker->building_site = 0;
-			}
-			system::Move::halt(worker, game, time);
-			gather->target_spot_id = spot_id;
-			gather->retry_count = 0;
-			phase = Phase::Return;
+		const bool manual_delivery = manual_depot_id != 0;
+		if ((manual_delivery and cargo.amount == 0)
+		    or (not manual_delivery and (not spec or spot->resource_spot->remaining <= 0))) {
+			return;
 		}
-		else {
-			if (not spec or spot->resource_spot->remaining <= 0) {
-				return;
-			}
-			if (auto attack = worker->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
-				attack->stop_attack();
-			}
-			++gather->order;
-			++worker->construction_order;
-			if (worker->building_site != 0) {
-				loop.create_event("game.construction", target, state, time, {
-					{"entity_id", worker->building_site}, {"worker", worker_id}, {"depart", true},
-				});
-				worker->building_site = 0;
-			}
-			system::Move::halt(worker, game, time);
-			gather->target_spot_id = spot_id;
-			gather->retry_count = 0;
-			phase = gather->carried_amount > 0 ? Phase::Return : Phase::Seek;
+		if (auto attack = worker->try_get_component_as<component::Attack>(component::component_t::ATTACK)) {
+			attack->stop_attack();
 		}
+		++gather->order;
+		++worker->construction_order;
+		if (worker->building_site != 0) {
+			loop.create_event("game.construction", target, state, time, {
+				{"entity_id", worker->building_site}, {"worker", worker_id}, {"depart", true},
+			});
+			worker->building_site = 0;
+		}
+		system::Move::halt(worker, game, time);
+		gather->target_spot_id = spot_id;
+		gather->last_spot_pos.reset();
+		if (spec) {
+			gather->target_resource = spot->resource_spot->resource;
+			gather->last_spot_pos = position(*spot, time);
+		}
+		gather->retry_count = 0;
+		const bool matching_cargo = spec and cargo.resource == spot->resource_spot->resource and cargo.container == spec->container
+		                         and cargo.amount < effective_carry_capacity(*player, *worker, *spec);
+		phase = not manual_delivery and (cargo.amount == 0 or matching_cargo) ? Phase::Seek : Phase::Return;
 	}
 	else if (params.get("order", uint64_t{}) != gather->order) {
 		return;
@@ -377,7 +406,10 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 		if (pathfinding::is_farm_entity(site) and spec) {
 			bias = nearest_food_depot_pos(*game, owner, spec->container, center, time);
 		}
-		if (auto route = pathfinding::plan_work_route(*game->get_map(), *worker, from, site, center, false, {}, bias);
+		const auto reserved = (next == Phase::Harvest)
+		                          ? reserved_gather_slots(*game, center, worker_id, time)
+		                          : std::vector<coord::phys3>{};
+		if (auto route = pathfinding::plan_work_route(*game->get_map(), *worker, from, site, center, false, reserved, bias);
 		    not route.empty()) {
 			auto duration = system::Move::move_along_path(worker, game, std::move(route), time);
 			if (duration > time::time_t::zero()) {
@@ -390,7 +422,8 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 
 	switch (phase) {
 	case Phase::Seek: {
-		bool valid = spec and spot->resource_spot->remaining > 0;
+		bool valid = spec and spot->resource_spot->remaining > 0
+		         and (not spot->is_dead() or spot->is_harvestable_carcass());
 		if (valid and spot->resource_spot->gatherer_limit > 0
 		    and active_gatherers_on(*game, spot_id, worker_id) >= spot->resource_spot->gatherer_limit) {
 			valid = false;
@@ -398,42 +431,55 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 		if (valid and travel(*spot, Phase::Harvest)) {
 			break;
 		}
+		if (cargo.amount > 0) {
+			schedule(Phase::Return, time::time_t::zero());
+			break;
+		}
 		// Auto-retarget a nearby resource of the same type if depleted, full, or unreachable.
-		nyan::fqon_t seek_res = spec ? spot->resource_spot->resource : gather->carried_resource;
-		coord::phys3 ref_pos = spot ? position(*spot, time) : position(*worker, time);
-		if (not seek_res.empty()) {
-			const auto next_id = find_nearby_same_resource(*game, *worker, *gather, owner, seek_res, ref_pos, spot_id, time);
+		coord::phys3 ref_pos = spot ? position(*spot, time)
+		                            : gather->last_spot_pos.value_or(position(*worker, time));
+		if (not gather->target_resource.empty()) {
+			const auto next_id = find_nearby_same_resource(*game, *worker, *gather, owner, gather->target_resource, ref_pos, spot_id, time);
 			if (next_id != 0) {
 				spot_id = next_id;
 				spot = game->get_game_entity(spot_id);
 				spec = gather->find_spec(spot->resource_spot->definition);
 				gather->target_spot_id = spot_id;
+				gather->last_spot_pos = position(*spot, time);
 				if (travel(*spot, Phase::Harvest)) {
 					break;
 				}
 			}
 		}
-		gather->target_spot_id = 0;
+		gather->cancel_order();
 		if (worker->has_component(component::component_t::IDLE)) {
 			system::Idle::idle(worker, time);
 		}
 		break;
 	}
-	case Phase::Harvest: {
-		if (not spec or not spot or spot->resource_spot->remaining <= 0) {
-			schedule(Phase::Seek, time::time_t::zero());
+	case Phase::Harvest:
+	case Phase::Collect: {
+		if (not spec or spot->resource_spot->remaining <= 0
+		    or (spot->is_dead() and not spot->is_harvestable_carcass())) {
+			schedule(cargo.amount > 0 ? Phase::Return : Phase::Seek, time::time_t::zero());
 			break;
 		}
 		const auto from = position(*worker, time);
 		const auto to = position(*spot, time);
+		gather->last_spot_pos = to;
 		if (not pathfinding::is_within_work_reach(*worker, from, *spot, to)) {
-			if (gather->retry_count < MAX_WORK_RETRIES) {
+			if (cargo.amount > 0) {
+				schedule(Phase::Return, time::time_t::zero());
+			}
+			else if (gather->retry_count < MAX_WORK_RETRIES) {
 				++gather->retry_count;
 				schedule(Phase::Seek, time::time_t::from_double(0.35));
 			}
-			else if (worker->has_component(component::component_t::IDLE)) {
-				gather->target_spot_id = 0;
-				system::Idle::idle(worker, time);
+			else {
+				gather->cancel_order();
+				if (worker->has_component(component::component_t::IDLE)) {
+					system::Idle::idle(worker, time);
+				}
 			}
 			break;
 		}
@@ -456,7 +502,6 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 			break;
 		}
 
-		auto player = game->get_player(owner);
 		// Standing trees must be felled first (changing to felled stump/fallen log sprite)
 		// before wood can be harvested. Felling speed scales with lumber technologies.
 		if (spot->resource_spot->requires_felling and not spot->resource_spot->felled) {
@@ -502,30 +547,77 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 
 		const double rate = spec->rate * gather_rate_multiplier(*player, *worker, spot->resource_spot->resource);
 		const int64_t capacity = effective_carry_capacity(*player, *worker, *spec);
-		if (rate > 0 and capacity > 0 and spot->resource_spot->remaining > 0) {
-			const auto amount = std::min(capacity, spot->resource_spot->remaining);
+		if (rate <= 0 or capacity <= 0) {
+			gather->cancel_order();
+			if (worker->has_component(component::component_t::IDLE)) {
+				system::Idle::idle(worker, time);
+			}
+			break;
+		}
+		auto &resource = *spot->resource_spot;
+		if (phase == Phase::Collect) {
+			if (cargo.amount == 0) {
+				cargo = {0, resource.resource, spec->container};
+			}
+			++cargo.amount;
+			gather->set_cargo(cargo);
+			// The event loop serializes workers competing for the last unit.
+			if (--resource.remaining == 0 and should_remove_depleted(*spot)) {
+				loop.create_event("game.removal", target, state, time, {{"target_id", spot_id}});
+			}
+		}
+		else {
 			if (spec->ability) {
 				worker->play_animation(*spec->ability, time);
 			}
-			loop.create_event("game.gather", target, state, time + time::time_t::from_double(amount / rate), {
-				{"worker_id", worker_id}, {"resource_id", spot_id}, {"phase", Phase::Return},
-				{"order", gather->order}, {"harvested", amount},
-			});
+			{
+				const auto &res_fqon = resource.resource;
+				std::string econ_cue = "econ.forage";
+				if (res_fqon.ends_with(".Wood")) {
+					econ_cue = "econ.chop";
+				}
+				else if (res_fqon.ends_with(".Gold") or res_fqon.ends_with(".Stone")) {
+					econ_cue = "econ.mine";
+				}
+				else if (spot->definition.find("Farm") != std::string::npos) {
+					econ_cue = "econ.farm";
+				}
+				game->emit_audio_cue(std::move(econ_cue), from, true, owner);
+			}
+		}
+		if (resource.remaining == 0) {
+			if (cargo.amount < capacity and not gather->target_resource.empty()) {
+				const auto next_id = find_nearby_same_resource(
+					*game, *worker, *gather, owner, gather->target_resource, to, spot_id, time);
+				if (next_id != 0) {
+					gather->target_spot_id = next_id;
+					loop.create_event("game.gather", target, state, time, {
+						{"worker_id", worker_id}, {"resource_id", next_id},
+						{"phase", Phase::Seek}, {"order", gather->order},
+					});
+					break;
+				}
+			}
+			if (cargo.amount > 0) {
+				schedule(Phase::Return, time::time_t::zero());
+			}
+			else {
+				gather->cancel_order();
+				if (worker->has_component(component::component_t::IDLE)) {
+					system::Idle::idle(worker, time);
+				}
+			}
+		}
+		else if (cargo.amount >= capacity) {
+			schedule(Phase::Return, time::time_t::zero());
+		}
+		else {
+			schedule(Phase::Collect, std::max(time::time_t::from_raw_value(1), time::time_t::from_double(1.0 / rate)));
 		}
 		break;
 	}
 	case Phase::Return:
-		if (const auto earned = params.get("harvested", int64_t{}); spec and earned > 0) {
-			auto &resource = *spot->resource_spot;
-			gather->carried_amount = std::min(earned, resource.remaining);
-			gather->carried_resource = resource.resource;
-			gather->carried_container = spec->container;
-			resource.remaining -= gather->carried_amount;
-			if (resource.remaining == 0 and should_remove_depleted(*spot)) {
-				loop.create_event("game.removal", target, state, time, {{"target_id", spot_id}});
-			}
-		}
-		if (gather->carried_amount > 0) {
+		if (cargo.amount > 0) {
 			const auto from = position(*worker, time);
 			if (manual_depot_id != 0 and game->has_game_entity(manual_depot_id)) {
 				const auto manual_depot = game->get_game_entity(manual_depot_id);
@@ -605,9 +697,17 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 					}
 				}
 			}
-			if (not dispatched and gather->retry_count < MAX_WORK_RETRIES) {
-				++gather->retry_count;
-				schedule(Phase::Return, time::time_t::from_double(0.35));
+			if (not dispatched) {
+				if (not depots.empty() and gather->retry_count < MAX_WORK_RETRIES) {
+					++gather->retry_count;
+					schedule(Phase::Return, time::time_t::from_double(0.35));
+				}
+				else {
+					gather->cancel_order();
+					if (worker->has_component(component::component_t::IDLE)) {
+						system::Idle::idle(worker, time);
+					}
+				}
 			}
 		}
 		break;
@@ -627,17 +727,17 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 			}
 			break;
 		}
-		if (gather->carried_amount > 0) {
+		if (cargo.amount > 0) {
 			face_target(*worker, from, depot_pos, time);
-			game->get_player(owner)->add_resource(gather->carried_resource, gather->carried_amount);
-			gather->carried_amount = 0;
+			player->add_resource(cargo.resource, cargo.amount);
+			gather->set_cargo({});
 			gather->retry_count = 0;
 			this->delivery(*game, owner, time);
 			if (spot_id != 0) {
 				schedule(Phase::Seek, time::time_t::zero());
 			}
 			else {
-				gather->target_spot_id = 0;
+				gather->cancel_order();
 				if (worker->has_component(component::component_t::IDLE)) {
 					system::Idle::idle(worker, time);
 				}

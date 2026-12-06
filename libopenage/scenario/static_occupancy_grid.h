@@ -1,4 +1,3 @@
-#include <set>
 // Copyright 2026 the openage authors. See copying.md for legal info.
 //
 // P4.4B: StaticOccupancyGrid + NavigationGrid.
@@ -30,6 +29,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>

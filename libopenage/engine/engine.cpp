@@ -6,6 +6,7 @@
 #include "log/message.h"
 
 #include "cvar/cvar.h"
+#include "gamestate/save_load.h"
 #include "gamestate/simulation.h"
 #include "presenter/presenter.h"
 #include "time/time_loop.h"
@@ -92,7 +93,22 @@ void Engine::configure_ai(const std::string &json) {
 	this->simulation->configure_ai(json);
 }
 
-void Engine::initialize_runtime() {
+void Engine::export_replay_save(const std::string &path) const {
+	ENSURE(this->run_mode == mode::HEADLESS and this->simulation->get_lifecycle() == gamestate::SimulationLifecycle::Stopped,
+	       "Replay save requires a completed headless run");
+	std::string error;
+	if (not gamestate::GameSaveManager::save_to_file(*this->simulation, path, &error)) {
+		throw Error{MSG(err) << error};
+	}
+	log::log(INFO << "Saved replay state to " << path);
+}
+
+void Engine::configure_replay(const std::string &input, const std::string &output,
+                              double takeover_at, uint64_t player, const std::string &takeover_ai_config) {
+	this->simulation->configure_replay(input, output, takeover_at, player, this->run_mode == mode::HEADLESS, takeover_ai_config);
+}
+
+void Engine::initialize_runtime(const std::string &ai_config, const std::string &load_save, uint64_t save_player) {
 	if (this->runtime_initialized) {
 		log::log(MSG(err) << "Engine::initialize_runtime called twice; "
 		                  << "engine.runtime_initialized=true. Phase G1 "
@@ -159,6 +175,14 @@ void Engine::initialize_runtime() {
 		{
 			util::StartupTraceScope sim_trace{"engine.simulation_init"};
 			this->simulation->initialize();
+			this->simulation->initialize_replay(ai_config);
+			if (not load_save.empty()) {
+				std::string error;
+				if (not gamestate::GameSaveManager::load_for_play(*this->simulation, load_save, save_player, &error)) {
+					throw Error{MSG(err) << error};
+				}
+				log::log(INFO << "Loaded save " << load_save << " as player " << save_player);
+			}
 		}
 
 		// Presenter pre-flight (FULL only). Idempotent via Presenter's own
@@ -189,6 +213,11 @@ void Engine::loop() {
 		           << "initialization is not safe to drive."};
 	}
 
+	if (this->run_mode == mode::HEADLESS and this->simulation->is_playing_replay()) {
+		this->run_simulation();
+		return;
+	}
+
 	// Spawn the time loop in a worker thread. The time loop advances the
 	// simulation clock and runs independently of the main loop.
 	this->threads.emplace_back([&]() {
@@ -215,6 +244,7 @@ void Engine::loop() {
 		// Presenter::run requests both workers to stop. Their last
 		// callbacks can still reference the HUD and renderer.
 		this->threads.clear();
+		this->simulation->export_replay();
 		// Make sure that the presenter gets destructed in the same thread,
 		// otherwise OpenGL complains about missing contexts.
 		this->presenter.reset();
@@ -238,8 +268,6 @@ void Engine::run_time_loop() {
 void Engine::run_simulation() {
 	// Run the main game simulation loop:
 	this->simulation->run();
-	// After stopping, clean up the simulation
-	this->simulation.reset();
 	if (this->run_mode != mode::FULL) {
 		this->running = false;
 	}

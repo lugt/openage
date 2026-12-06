@@ -54,6 +54,9 @@ struct SelectionOverlayQuad {
 	Eigen::Vector4f health_color;
 	float health_fraction;
 	float sprite_top;
+	bool is_building = false;
+	int overlay_kind = 0; // 0=Selection, 1=FarmPreview, 2=MoveMarker, 3=RallyFlag
+	float marker_progress = 0.0f;
 };
 
 /**

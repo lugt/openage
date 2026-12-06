@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
@@ -84,9 +85,18 @@ public:
 	bool render_felled(const time::time_t &time,
 	                   std::optional<coord::phys_angle_t> fall_angle = std::nullopt);
 	struct ResourceSpot {
+		ResourceSpot(nyan::fqon_t definition,
+		             nyan::fqon_t resource,
+		             int64_t remaining,
+		             bool requires_hunting,
+		             bool requires_felling,
+		             int64_t gatherer_limit);
+		ResourceSpot(const ResourceSpot &other);
+		ResourceSpot &operator=(const ResourceSpot &other);
+
 		nyan::fqon_t definition;
 		nyan::fqon_t resource;
-		int64_t remaining;
+		std::atomic<int64_t> remaining;
 		bool requires_hunting{false};
 		bool requires_felling{false};
 		bool felled{false};
@@ -114,6 +124,12 @@ public:
 	bool unpacked = false;
 	/** Neutral predators may initiate combat without changing Gaia diplomacy. */
 	bool wildlife_predator = false;
+	struct RallyPoint {
+		bool active = false;
+		coord::phys3 target{0, 0, 0};
+		entity_id_t target_entity = 0;
+	};
+	RallyPoint rally_point;
 
 	/** Return the Move ability's path type, or an empty name for an immovable entity. */
 	nyan::fqon_t get_path_type();
