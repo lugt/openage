@@ -247,6 +247,7 @@ protected:
 
 	/** Project the cursor onto the same snapped anchor used by construction. */
 	std::optional<coord::phys3> building_placement_at(const QPointF &point) const;
+	std::optional<gamestate::entity_id_t> pick_entity_at(coord::input mouse) const;
 	void update_building_preview();
 	bool handle_gameplay_hotkey(const QKeyEvent &ev);
 	bool jump_to_next_matching(

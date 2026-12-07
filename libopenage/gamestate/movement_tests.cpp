@@ -6,11 +6,13 @@ module;
 #include <cmath>
 #include <memory>
 #include <sstream>
+#include <tuple>
 #include <vector>
 
 #include "config.h"
 #include "coord/tile.h"
 #include "cvar/cvar.h"
+#include "event/event.h"
 #include "event/event_loop.h"
 #include "gamestate/api/scenario.h"
 #include "gamestate/api/util.h"
@@ -18,6 +20,7 @@ module;
 #include "gamestate/component/api/gather.h"
 #include "gamestate/component/api/live.h"
 #include "gamestate/component/api/move.h"
+#include "gamestate/component/internal/activity.h"
 #include "gamestate/component/internal/commands/types.h"
 #include "gamestate/component/internal/ownership.h"
 #include "gamestate/component/internal/position.h"
@@ -29,6 +32,7 @@ module;
 #include "gamestate/game.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/game_state.h"
+#include "gamestate/manager.h"
 #include "gamestate/map.h"
 #include "gamestate/player.h"
 #include "gamestate/save_load.h"
@@ -670,8 +674,109 @@ void dynamic_dropoff_selection() {
 	loop->reach_time(slain_at, state);
 	TESTEQUALS(clicked.size(), 1);
 	TESTEQUALS(clicked.front(), sheep->get_id());
+
+	const auto start = coord::tile{18, 12}.to_phys3_center();
+	const auto destination = coord::tile{22, 12}.to_phys3_center();
+	const auto traveller = spawn_at(worker->definition, start);
+	const auto walk_time = system::Move::move_along_path(traveller, state, {start, destination}, slain_at);
+	TESTEQUALS(walk_time > time::TIME_ZERO, true);
+	loop->reach_time(slain_at + walk_time / 2, state);
+	const auto checkpoint_at = loop->checkpoint_time();
+	const auto food_at_checkpoint = state->get_player(0)->get_resource(food);
+	const auto sheep_at_checkpoint = sheep->resource_spot->remaining.load();
+	const auto traveller_position = traveller->try_get_component_as<component::Position>(component::component_t::POSITION);
+	const auto midpoint = traveller_position->get_positions().get(checkpoint_at);
+	state->update_visibility(checkpoint_at);
+	const auto snapshot = GameSaveManager::serialize(*simulation);
+	TESTEQUALS(dump_save(snapshot).contains("GATHER_STEP|"), true);
+	TESTEQUALS(dump_save(snapshot).contains("MOVE_WAYPOINT|"), true);
+
+	constexpr int sample_milliseconds = 10000;
+	std::vector<time::time_t> offsets;
+	for (int ms = 0; ms <= sample_milliseconds; ++ms) {
+		offsets.emplace_back(time::time_t::from_int(ms) / 1000);
+	}
+	const auto quantum = time::time_t::from_raw_value(1);
+	const auto walk_remaining = slain_at + walk_time - checkpoint_at;
+	const auto pending = loop->get_queue().get_event_queue().get_sorted_events();
+	const auto gather_step = std::ranges::find_if(pending, [&](const auto &event) {
+		return not event->get_entity().expired() and event->get_eventhandler()->id() == "game.gather"
+		    and event->get_params().get("worker_id", entity_id_t{}) == shepherd->get_id();
+	});
+	TESTEQUALS(gather_step != pending.end(), true);
+	const auto gather_remaining = (*gather_step)->get_time() - checkpoint_at;
+	const auto sample_end = offsets.back();
+	for (const auto offset : {walk_remaining, gather_remaining}) {
+		TESTEQUALS(offset > quantum and offset < sample_end - quantum, true);
+		offsets.insert(offsets.end(), {offset - quantum, offset, offset + quantum});
+	}
+	std::ranges::sort(offsets);
+	offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+
+	auto sample = [&](time::time_t at, GameEntity &mover, GameEntity &gatherer, entity_id_t prey) {
+		const auto mover_pos = mover.try_get_component_as<component::Position>(component::component_t::POSITION);
+		const auto worker_pos = gatherer.try_get_component_as<component::Position>(component::component_t::POSITION);
+		const auto cargo = gatherer.try_get_component_as<component::Gather>(component::component_t::GATHER)->get_cargo();
+		const auto remaining = state->has_game_entity(prey) ? state->get_game_entity(prey)->resource_spot->remaining.load() : -1;
+		return std::tuple{mover_pos->get_positions().get(at), mover_pos->get_angles().get(at),
+		                  worker_pos->get_positions().get(at), worker_pos->get_angles().get(at),
+		                  cargo.amount, cargo.resource, cargo.container, remaining, state->get_player(0)->get_resource(food)};
+	};
+	std::vector<decltype(sample(checkpoint_at, *traveller, *shepherd, sheep->get_id()))> uninterrupted;
+	for (const auto offset : offsets) {
+		const auto at = checkpoint_at + offset;
+		loop->reach_time(at, state);
+		uninterrupted.push_back(sample(at, *traveller, *shepherd, sheep->get_id()));
+	}
 	loop->reach_time(time::time_t{210}, state);
 	TESTEQUALS(state->has_game_entity(sheep->get_id()), false);
+	TESTEQUALS(state->get_player(0)->get_resource(food), food_before + 3);
+
+	std::string error;
+	if (not GameSaveManager::deserialize(*simulation, snapshot, &error)) {
+		TESTFAILMSG(error);
+	}
+	TESTEQUALS(state->get_player(0)->get_resource(food), food_at_checkpoint);
+	std::shared_ptr<GameEntity> restored_sheep;
+	std::shared_ptr<GameEntity> restored_traveller;
+	for (const auto &[id, entity] : state->get_game_entities()) {
+		if (entity->definition == sheep->definition and entity->is_harvestable_carcass()) {
+			restored_sheep = entity;
+		}
+		const auto pos = entity->try_get_component_as<component::Position>(component::component_t::POSITION);
+		if (pos and pos->get_positions().get(time::time_t{210}) == midpoint) {
+			restored_traveller = entity;
+		}
+	}
+	TESTEQUALS(restored_sheep != nullptr, true);
+	TESTEQUALS(restored_sheep->is_harvestable_carcass(), true);
+	TESTEQUALS(restored_sheep->resource_spot->remaining.load(), sheep_at_checkpoint);
+	TESTEQUALS(restored_traveller != nullptr, true);
+	const auto restored_shepherd = std::ranges::find_if(state->get_game_entities(), [&](const auto &entry) {
+		const auto gather = entry.second->template try_get_component_as<component::Gather>(component::component_t::GATHER);
+		return gather and gather->target_spot_id == restored_sheep->get_id();
+	});
+	TESTEQUALS(restored_shepherd != state->get_game_entities().end(), true);
+	const auto restored_worker = restored_shepherd->second;
+	const auto render = std::make_shared<renderer::world::RenderEntity>();
+	restored_traveller->set_render_entity(render);
+	restored_traveller->refresh_action_animation(*state, time::time_t{210});
+	const auto arrival = time::time_t{210} + (slain_at + walk_time - checkpoint_at);
+	const auto &pose = restored_traveller->try_get_component_as<component::Position>(component::component_t::POSITION)->get_positions();
+	TESTEQUALS(pose.get(arrival) == destination, true);
+	const auto &animation = render->get_animation_path();
+	TESTEQUALS(animation.get(time::time_t{210}).empty(), false);
+	TESTEQUALS(animation.get(time::time_t{210}) != animation.get(arrival), true);
+	for (size_t i = 0; i < offsets.size(); ++i) {
+		const auto at = time::time_t{210} + offsets[i];
+		loop->reach_time(at, state);
+		if (sample(at, *restored_traveller, *restored_worker, restored_sheep->get_id()) != uninterrupted[i]) {
+			TESTFAILMSG("Save continuation diverged at offset " << offsets[i].get_raw_value()
+			            << " (sample " << i << ")");
+		}
+	}
+	loop->reach_time(time::time_t{210} + (time::time_t{210} - checkpoint_at), state);
+	TESTEQUALS(state->has_game_entity(restored_sheep->get_id()), false);
 	TESTEQUALS(state->get_player(0)->get_resource(food), food_before + 3);
 }
 
@@ -790,6 +895,440 @@ void adjacent_resource_gather_slots() {
 	TESTEQUALS(state->has_game_entity(bush_a->get_id()), false);
 	TESTEQUALS(bush_b->resource_spot->remaining.load() < 20, true);
 	TESTEQUALS(state->get_player(0)->get_resource(food) >= food_before + 6, true);
+}
+
+void dense_building_placement_and_corridor_astar() {
+	auto directory = std::make_shared<util::fslike::Directory>(config::buildsystem_sourcefile_dir);
+	const auto root = directory->root();
+	auto simulation = std::make_shared<GameSimulation>(
+		root, std::make_shared<cvar::CVarManager>(root), std::make_shared<time::TimeLoop>());
+	simulation->set_modpacks({"de2_base", "ww_mvp"});
+	simulation->initialize();
+	const auto state = simulation->get_game()->get_state();
+	const auto loop = simulation->get_event_loop();
+	const auto commander = simulation->get_commander();
+	const auto factory = simulation->get_entity_factory();
+
+	auto [map, occ] = install_open_grass_map(state, 32, 32);
+	std::map<entity_id_t, component::FootprintBounds> static_obs;
+	auto spawn_at = [&](const nyan::fqon_t &fqon, const coord::phys3 &pos, bool is_static = false) {
+		auto entity = factory->add_game_entity(loop, state, 0, fqon);
+		entity->try_get_component_as<component::Position>(component::component_t::POSITION)->set_position(0, pos);
+		entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)->set_owner(0, 0);
+		state->add_game_entity(entity);
+		if (is_static and entity->has_footprint()) {
+			auto fp = entity->footprint();
+			fp.set_center(pos.ne.to_double(), pos.se.to_double());
+			occ->occupy(entity->get_id(), fp.bounds(), true);
+			static_obs.emplace(entity->get_id(), fp.bounds());
+		}
+		else {
+			register_entity_in_dynamic_occupancy(*map, *entity, pos.ne.to_double(), pos.se.to_double());
+		}
+		if (auto activity = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY)) {
+			activity->init(0);
+			entity->get_manager()->run_activity_system(0);
+		}
+		return entity;
+	};
+
+	// Place a 4x4 Town Center at (22.0, 22.0) -> covers [20, 24) x [20, 24).
+	auto tc = spawn_at("de2_base.data.game_entity.generic.town_center.town_center.TownCenter",
+	                   coord::phys3{22.0, 22.0, 0.0}, true);
+	map->set_terrain_navigation(occ, static_obs);
+
+	// Give player ample resources for building dense houses and farms.
+	const nyan::fqon_t wood = "de2_base.data.util.resource.types.Wood";
+	const nyan::fqon_t food = "de2_base.data.util.resource.types.Food";
+	state->get_player(0)->add_resource(wood, 2000);
+	state->get_player(0)->add_resource(food, 500);
+
+	auto builder = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                        coord::phys3{7.5, 10.5, 0.0});
+	auto find_build_opt = [&](const std::string &suffix) -> nyan::fqon_t {
+		for (const auto &opt : builder->action_options) {
+			if (opt.kind == ActionKind::Build and opt.subject.ends_with(suffix)) {
+				return opt.id;
+			}
+		}
+		TESTFAIL;
+		return {};
+	};
+	const auto house_opt = find_build_opt(".House");
+	const auto farm_opt = find_build_opt(".Farm");
+
+	auto count_entities = [&](const std::string &suffix) {
+		size_t count = 0;
+		for (const auto &[id, ent] : state->get_game_entities()) {
+			if (ent and not ent->is_dead() and ent->definition.ends_with(suffix)) {
+				++count;
+			}
+		}
+		return count;
+	};
+
+	time::time_t now = time::time_t::zero();
+	auto issue_build = [&](entity_id_t worker_id, const nyan::fqon_t &opt_id, const coord::phys3 &pos) {
+		loop->create_event("game.economy_action", commander, state, now, {
+			{"actor", worker_id},
+			{"option", opt_id},
+			{"position", pos},
+			{"issuer", player_id_t{0}},
+		});
+		now += time::time_t::from_double(0.1);
+		loop->reach_time(now, state);
+	};
+
+	// 1. Build a dense 3x2 block of 2x2 Houses packed edge-to-edge with 0-tile gaps:
+	//    centers (10,10), (12,10), (14,10), (10,12), (12,12), (14,12) -> [9,15) x [9,13).
+	for (double hy : {10.0, 12.0}) {
+		for (double hx : {10.0, 12.0, 14.0}) {
+			issue_build(builder->get_id(), house_opt, coord::phys3{hx, hy, 0.0});
+		}
+	}
+	TESTEQUALS(count_entities(".House"), size_t{6});
+
+	// Overlapping an existing House by 1 tile must be rejected.
+	issue_build(builder->get_id(), house_opt, coord::phys3{11.0, 10.0, 0.0});
+	TESTEQUALS(count_entities(".House"), size_t{6});
+
+	// 2. Build a second House column at (17,10) and (17,12) -> [16,18) x [9,13),
+	//    leaving a strict 1-tile corridor at x=15 ([15,16)) between [9,15) and [16,18).
+	auto builder2 = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                         coord::phys3{19.5, 10.5, 0.0});
+	issue_build(builder2->get_id(), house_opt, coord::phys3{17.0, 10.0, 0.0});
+	issue_build(builder2->get_id(), house_opt, coord::phys3{17.0, 12.0, 0.0});
+	TESTEQUALS(count_entities(".House"), size_t{8});
+
+	// Verify A* pathfinding:
+	//   - Cannot cut through the 0-tile house wall at (11,10)
+	//   - CAN pathfind through the 1-tile corridor at x=15 for Villager (0.2), Knight (0.35), and Large unit (0.5).
+	auto nav = map->get_navigation_service(*builder);
+	TESTEQUALS(nav != nullptr, true);
+	TESTEQUALS(nav->is_walkable_for_mover({11, 10}, {0.2, 0.2}), false);
+	for (double r : {0.2, 0.35, 0.5}) {
+		const auto path = nav->request_path({15, 8}, {15, 14}, {r, r});
+		TESTEQUALS(path.result == pathfinding::GridAStarPathfinder::Result::PATH_FOUND, true);
+		bool passed_corridor = false;
+		for (const auto &wp : path.waypoints) {
+			if (wp.x == 15 and wp.y >= 9 and wp.y <= 12) {
+				passed_corridor = true;
+			}
+		}
+		TESTEQUALS(passed_corridor, true);
+	}
+
+	// Verify a live Villager physically walks through the 1-tile corridor from (15.5, 8.5) to (15.5, 14.5).
+	auto runner = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                       coord::phys3{15.5, 8.5, 0.0});
+	loop->create_event("game.send_command", commander, state, now, {
+		{"type", component::command::command_t::MOVE},
+		{"entity_ids", std::vector<entity_id_t>{runner->get_id()}},
+		{"target", coord::phys3{15.5, 14.5, 0.0}},
+	});
+	now += time::time_t::from_int(25);
+	loop->reach_time(now, state);
+	const auto runner_pos = runner->try_get_component_as<component::Position>(
+		component::component_t::POSITION)->get_positions().get(now);
+	const bool arrived = runner_pos.to_tile() == coord::tile{15, 14};
+	TESTEQUALS(arrived, true);
+
+	// 3. Build 4 densely packed 3x3 Farms flush against the 4x4 Town Center ([20,24) x [20,24))
+	//    and touching each other edge-to-edge with 0-tile gaps.
+	auto farmer = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                       coord::phys3{16.5, 21.5, 0.0});
+	for (const auto &fpos : {
+		     coord::phys3{18.5, 21.5, 0.0},
+		     coord::phys3{18.5, 24.5, 0.0},
+		     coord::phys3{21.5, 25.5, 0.0},
+		     coord::phys3{24.5, 25.5, 0.0},
+	     }) {
+		issue_build(farmer->get_id(), farm_opt, fpos);
+	}
+	TESTEQUALS(count_entities(".Farm"), size_t{4});
+
+	// 4. Farm single-gatherer eviction: assigning a 2nd villager to a completed Farm
+	//    immediately stops the 1st villager while preserving carried food.
+	auto completed_farm = spawn_at("de2_base.data.game_entity.generic.farm.farm.Farm",
+	                               coord::phys3{25.5, 21.5, 0.0});
+	if (auto b = completed_farm->try_get_component_as<component::Build>(component::component_t::BUILD)) {
+		b->set_progress(100);
+	}
+	auto v1 = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                   coord::phys3{25.5, 21.5, 0.0});
+	auto v2 = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                   coord::phys3{27.5, 21.5, 0.0});
+	auto g1 = v1->try_get_component_as<component::Gather>(component::component_t::GATHER);
+	auto g2 = v2->try_get_component_as<component::Gather>(component::component_t::GATHER);
+	TESTEQUALS(g1 != nullptr and g2 != nullptr, true);
+	const auto farm_spec = g1->find_spec(completed_farm->resource_spot->definition);
+	TESTEQUALS(farm_spec.has_value(), true);
+	g1->set_cargo(component::GatherCargo{4, food, farm_spec->container});
+	loop->create_event("game.send_command", commander, state, now, {
+		{"type", component::command::command_t::GATHER},
+		{"target_id", completed_farm->get_id()},
+		{"entity_ids", std::vector<entity_id_t>{v1->get_id()}},
+	});
+	now += time::time_t::from_double(0.5);
+	loop->reach_time(now, state);
+	TESTEQUALS(g1->target_spot_id, completed_farm->get_id());
+
+	const int64_t v1_food_before = g1->get_cargo().amount;
+	loop->create_event("game.send_command", commander, state, now, {
+		{"type", component::command::command_t::GATHER},
+		{"target_id", completed_farm->get_id()},
+		{"entity_ids", std::vector<entity_id_t>{v2->get_id()}},
+	});
+	now += time::time_t::from_double(0.5);
+	loop->reach_time(now, state);
+	TESTEQUALS(g1->target_spot_id, entity_id_t{0});
+	TESTEQUALS(g1->get_cargo().amount, v1_food_before);
+	TESTEQUALS(g2->target_spot_id, completed_farm->get_id());
+}
+
+void building_placement_and_corridor_edge_cases() {
+	auto directory = std::make_shared<util::fslike::Directory>(config::buildsystem_sourcefile_dir);
+	const auto root = directory->root();
+	auto simulation = std::make_shared<GameSimulation>(
+		root, std::make_shared<cvar::CVarManager>(root), std::make_shared<time::TimeLoop>());
+	simulation->set_modpacks({"de2_base", "ww_mvp"});
+	simulation->initialize();
+	const auto state = simulation->get_game()->get_state();
+	const auto loop = simulation->get_event_loop();
+	const auto commander = simulation->get_commander();
+	const auto factory = simulation->get_entity_factory();
+
+	auto [map, occ] = install_open_grass_map(state, 36, 36);
+	std::map<entity_id_t, component::FootprintBounds> static_obs;
+	auto spawn_at = [&](const nyan::fqon_t &fqon, const coord::phys3 &pos,
+	                    player_id_t owner = 0, bool is_static = false) {
+		auto entity = factory->add_game_entity(loop, state, owner, fqon);
+		entity->try_get_component_as<component::Position>(component::component_t::POSITION)->set_position(0, pos);
+		entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)->set_owner(0, owner);
+		state->add_game_entity(entity);
+		if (is_static and entity->has_footprint()) {
+			auto fp = entity->footprint();
+			fp.set_is_static(true);
+			fp.set_center(pos.ne.to_double(), pos.se.to_double());
+			entity->set_footprint(fp);
+			occ->occupy(entity->get_id(), fp.bounds(), true);
+			static_obs.emplace(entity->get_id(), fp.bounds());
+		}
+		else {
+			register_entity_in_dynamic_occupancy(*map, *entity, pos.ne.to_double(), pos.se.to_double());
+		}
+		if (auto activity = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY)) {
+			activity->init(0);
+			entity->get_manager()->run_activity_system(0);
+		}
+		return entity;
+	};
+
+	// 4x4 Town Center at (12, 12) -> [10, 14) x [10, 14).
+	spawn_at("de2_base.data.game_entity.generic.town_center.town_center.TownCenter",
+	         coord::phys3{12.0, 12.0, 0.0}, 0, true);
+	map->set_terrain_navigation(occ, static_obs);
+
+	const nyan::fqon_t wood = "de2_base.data.util.resource.types.Wood";
+	const nyan::fqon_t food = "de2_base.data.util.resource.types.Food";
+	const nyan::fqon_t stone = "de2_base.data.util.resource.types.Stone";
+	state->get_player(0)->add_resource(wood, 5000);
+	state->get_player(0)->add_resource(food, 1000);
+	state->get_player(0)->add_resource(stone, 1000);
+
+	auto builder = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                        coord::phys3{8.5, 12.5, 0.0});
+	auto find_build_opt = [&](const std::string &suffix) -> nyan::fqon_t {
+		for (const auto &opt : builder->action_options) {
+			if (opt.kind == ActionKind::Build and opt.subject.ends_with(suffix)) {
+				return opt.id;
+			}
+		}
+		TESTFAIL;
+		return {};
+	};
+	const auto house_opt = find_build_opt(".House");
+	const auto barracks_opt = find_build_opt(".Barracks");
+	const auto palisade_opt = find_build_opt(".PalisadeWall");
+	const auto outpost_opt = find_build_opt(".Outpost");
+	const auto farm_opt = find_build_opt(".Farm");
+
+	auto count_entities = [&](const std::string &suffix) {
+		size_t count = 0;
+		for (const auto &[id, ent] : state->get_game_entities()) {
+			if (ent and not ent->is_dead() and ent->definition.ends_with(suffix)) {
+				++count;
+			}
+		}
+		return count;
+	};
+
+	time::time_t now = time::time_t::zero();
+	auto issue_build = [&](entity_id_t worker_id, const nyan::fqon_t &opt_id, const coord::phys3 &pos) {
+		loop->create_event("game.economy_action", commander, state, now, {
+			{"actor", worker_id},
+			{"option", opt_id},
+			{"position", pos},
+			{"issuer", player_id_t{0}},
+		});
+		now += time::time_t::from_double(0.1);
+		loop->reach_time(now, state);
+	};
+
+	// --- Edge Case 1: Mixed odd/even footprints (4x4 TC + 3x3 Barracks + 2x2 House + 1x1 Palisade + 1x1 Outpost) ---
+	// TC is [10,14)x[10,14). Pack flush against its +x side:
+	//   Barracks (3x3) at (15.5, 11.5) -> [14,17)x[10,13)
+	//   House (2x2) at (15.0, 14.0)    -> [14,16)x[13,15)
+	//   Palisade (1x1) at (16.5, 13.5) -> [16,17)x[13,14)
+	//   Outpost (1x1) at (16.5, 14.5)  -> [16,17)x[14,15)
+	issue_build(builder->get_id(), barracks_opt, coord::phys3{15.5, 11.5, 0.0});
+	issue_build(builder->get_id(), house_opt, coord::phys3{15.0, 14.0, 0.0});
+	issue_build(builder->get_id(), palisade_opt, coord::phys3{16.5, 13.5, 0.0});
+	issue_build(builder->get_id(), outpost_opt, coord::phys3{16.5, 14.5, 0.0});
+	TESTEQUALS(count_entities(".Barracks"), size_t{1});
+	TESTEQUALS(count_entities(".House"), size_t{1});
+	TESTEQUALS(count_entities(".PalisadeWall"), size_t{1});
+	TESTEQUALS(count_entities(".Outpost"), size_t{1});
+
+	// Overlapping the 3x3 Barracks or 1x1 Palisade by 1 tile must be rejected.
+	issue_build(builder->get_id(), barracks_opt, coord::phys3{14.5, 11.5, 0.0});
+	issue_build(builder->get_id(), house_opt, coord::phys3{16.0, 14.0, 0.0});
+	TESTEQUALS(count_entities(".Barracks"), size_t{1});
+	TESTEQUALS(count_entities(".House"), size_t{1});
+
+	// --- Edge Case 2: Map-edge boundary placement (exact border allowed, overhang rejected) ---
+	auto edge_builder = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                             coord::phys3{3.5, 1.5, 0.0});
+	// House at (1.0, 1.0) -> [0, 2) x [0, 2) fits exact border; (0.0, 1.0) -> [-1, 1) overhangs.
+	issue_build(edge_builder->get_id(), house_opt, coord::phys3{1.0, 1.0, 0.0});
+	TESTEQUALS(count_entities(".House"), size_t{2});
+	issue_build(edge_builder->get_id(), house_opt, coord::phys3{0.0, 1.0, 0.0});
+	TESTEQUALS(count_entities(".House"), size_t{2});
+	// Farm at (1.5, 3.5) -> [0, 3) x [2, 5) fits exact border; (0.5, 3.5) -> [-1, 2) overhangs.
+	issue_build(edge_builder->get_id(), farm_opt, coord::phys3{1.5, 3.5, 0.0});
+	TESTEQUALS(count_entities(".Farm"), size_t{1});
+	issue_build(edge_builder->get_id(), farm_opt, coord::phys3{0.5, 3.5, 0.0});
+	TESTEQUALS(count_entities(".Farm"), size_t{1});
+
+	// --- Edge Case 3: Diagonal corner-pinch sealing (checkerboard walls cannot be cut diagonally) ---
+	// Enclose (4, 18) with 4 diagonal-touching 1x1 Palisades at (3,18), (5,18), (4,17), (4,19):
+	// Every orthogonal neighbor of (4, 18) is blocked, only diagonal corners are open.
+	auto wall_builder = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                             coord::phys3{6.5, 18.5, 0.0});
+	for (const auto &[wx, wy] : {std::pair{3.5, 18.5}, std::pair{5.5, 18.5},
+	                             std::pair{4.5, 17.5}, std::pair{4.5, 19.5}}) {
+		issue_build(wall_builder->get_id(), palisade_opt, coord::phys3{wx, wy, 0.0});
+	}
+	auto nav = map->get_navigation_service(*builder);
+	TESTEQUALS(nav != nullptr, true);
+	const auto diag_escape = nav->request_path({4, 18}, {6, 18}, {0.2, 0.2});
+	TESTEQUALS(diag_escape.result == pathfinding::GridAStarPathfinder::Result::NO_PATH, true);
+
+	// --- Edge Case 4: 1-tile L/S-shaped zig-zag corridor + plug seal & dynamic reopen ---
+	// Build an S-corridor inside x in [20..26], y in [20..26]:
+	//   Path must enter at (21, 19) -> go down (21, 20..22) -> turn right (22..24, 22) -> go down (24, 23..25) -> exit (24, 26).
+	//   Wall tiles around this 1-tile zig-zag corridor with PalisadeWalls.
+	auto maze_builder = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                             coord::phys3{19.5, 19.5, 0.0});
+	std::set<std::pair<int, int>> corridor_open{
+		{21, 20}, {21, 21}, {21, 22},
+		{22, 22}, {23, 22}, {24, 22},
+		{24, 23}, {24, 24}, {24, 25},
+	};
+	for (int my = 20; my <= 25; ++my) {
+		for (int mx = 20; mx <= 25; ++mx) {
+			if (not corridor_open.contains({mx, my})) {
+				issue_build(maze_builder->get_id(), palisade_opt,
+				            coord::phys3{mx + 0.5, my + 0.5, 0.0});
+			}
+		}
+	}
+	nav = map->get_navigation_service(*builder);
+	for (double r : {0.2, 0.35, 0.5}) {
+		const auto zig = nav->request_path({21, 19}, {24, 26}, {r, r});
+		TESTEQUALS(zig.result == pathfinding::GridAStarPathfinder::Result::PATH_FOUND, true);
+		bool hit_bend = false;
+		for (const auto &wp : zig.waypoints) {
+			if (wp.x == 22 and wp.y == 22) {
+				hit_bend = true;
+			}
+		}
+		TESTEQUALS(hit_bend, true);
+	}
+
+	// Seal the middle of the S-corridor at (22, 22) with a PalisadeWall -> NO_PATH!
+	const size_t walls_before_plug = count_entities(".PalisadeWall");
+	issue_build(maze_builder->get_id(), palisade_opt, coord::phys3{22.5, 22.5, 0.0});
+	TESTEQUALS(count_entities(".PalisadeWall"), walls_before_plug + 1);
+	entity_id_t plug_id = 0;
+	for (const auto &[id, ent] : state->get_game_entities()) {
+		if (ent and not ent->is_dead() and ent->definition.ends_with(".PalisadeWall")) {
+			const auto p = ent->try_get_component_as<component::Position>(
+				component::component_t::POSITION)->get_positions().get(now);
+			if (p.to_tile() == coord::tile{22, 22}) {
+				plug_id = id;
+				break;
+			}
+		}
+	}
+	TESTEQUALS(plug_id != 0, true);
+	nav = map->get_navigation_service(*builder);
+	// Block outside around the maze? No, check direct passage from (21,21) to (24,23) inside the walled box:
+	// Wait: from (21,21) to (24,23) the maze has open ends at (21,19) and (24,26), so verify (22,22) is blocked
+	// and A* cannot step through (22,22).
+	TESTEQUALS(nav->is_walkable_for_mover({22, 22}, {0.2, 0.2}), false);
+
+	// Destroy the plug -> remove_static_obstacle reopens (22, 22) and a live Villager walks through the S-corridor!
+	map->remove_static_obstacle(plug_id);
+	nav = map->get_navigation_service(*builder);
+	TESTEQUALS(nav->is_walkable_for_mover({22, 22}, {0.2, 0.2}), true);
+	auto maze_runner = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                            coord::phys3{21.5, 19.5, 0.0});
+	loop->create_event("game.send_command", commander, state, now, {
+		{"type", component::command::command_t::MOVE},
+		{"entity_ids", std::vector<entity_id_t>{maze_runner->get_id()}},
+		{"target", coord::phys3{24.5, 26.5, 0.0}},
+	});
+	now += time::time_t::from_int(30);
+	loop->reach_time(now, state);
+	const auto maze_pos = maze_runner->try_get_component_as<component::Position>(
+		component::component_t::POSITION)->get_positions().get(now);
+	const bool maze_arrived = maze_pos.to_tile() == coord::tile{24, 26};
+	TESTEQUALS(maze_arrived, true);
+
+	// --- Edge Case 5: Builder self-clearance vs third-party unit blocking House vs Farm ---
+	auto self_builder = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                             coord::phys3{29.5, 29.5, 0.0});
+	const size_t houses_before_self = count_entities(".House");
+	// Builder standing inside [28,30)x[28,30) can place a House at (29.0, 29.0) -> self does not block!
+	issue_build(self_builder->get_id(), house_opt, coord::phys3{29.0, 29.0, 0.0});
+	TESTEQUALS(count_entities(".House"), houses_before_self + 1);
+
+	// Third-party unit standing at (29.5, 32.5) blocks House at (29.0, 32.0), but does NOT block Farm at (29.5, 32.5)!
+	spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	         coord::phys3{29.5, 32.5, 0.0});
+	const size_t houses_before_blocked = count_entities(".House");
+	issue_build(self_builder->get_id(), house_opt, coord::phys3{29.0, 32.0, 0.0});
+	TESTEQUALS(count_entities(".House"), houses_before_blocked);
+
+	const size_t farms_before_unit = count_entities(".Farm");
+	issue_build(self_builder->get_id(), farm_opt, coord::phys3{29.5, 32.5, 0.0});
+	TESTEQUALS(count_entities(".Farm"), farms_before_unit + 1);
+
+	// --- Edge Case 6: Walking straight across a row of Farms without detouring ---
+	auto farm_walker = spawn_at("de2_base.data.game_entity.generic.villager.villager.Villager",
+	                            coord::phys3{27.5, 32.5, 0.0});
+	loop->create_event("game.send_command", commander, state, now, {
+		{"type", component::command::command_t::MOVE},
+		{"entity_ids", std::vector<entity_id_t>{farm_walker->get_id()}},
+		{"target", coord::phys3{32.5, 32.5, 0.0}},
+	});
+	now += time::time_t::from_int(15);
+	loop->reach_time(now, state);
+	const auto walker_pos = farm_walker->try_get_component_as<component::Position>(
+		component::component_t::POSITION)->get_positions().get(now);
+	const bool crossed_farm = walker_pos.to_tile() == coord::tile{32, 32};
+	TESTEQUALS(crossed_farm, true);
 }
 
 } // namespace openage::gamestate::tests

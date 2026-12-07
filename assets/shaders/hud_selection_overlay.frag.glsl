@@ -23,16 +23,15 @@ void main() {
         }
     }
     else if (overlay_kind == 1) {
-        // Semi-transparent 3x3 farm placement preview with furrowed soil/crop pattern.
+        // Semi-transparent 3x3 farm placement preview: plowed soil outline without grass.
         vec2 fw = max(fwidth(shape_position), vec2(0.005));
         vec2 edge_dist = (1.0 - abs(shape_position)) / fw;
         float border = 1.0 - smoothstep(1.8, 3.0, min(edge_dist.x, edge_dist.y));
-        float stripe = 0.5 + 0.5 * sin(shape_position.x * 26.0);
-        vec3 soil = vec3(0.42, 0.29, 0.17);
-        vec3 crop = vec3(0.32, 0.56, 0.22);
-        vec3 base = mix(soil, crop, stripe) * health_color.rgb;
-        vec3 col = mix(base, vec3(0.85, 0.95, 0.75) * health_color.rgb, border);
-        out_col = vec4(col, mix(0.55, 0.88, border));
+        float furrow = 0.5 + 0.5 * sin(shape_position.x * 24.0);
+        vec3 soil = mix(vec3(0.38, 0.27, 0.16), vec3(0.49, 0.36, 0.22), furrow);
+        vec3 base = soil * health_color.rgb;
+        vec3 col = mix(base, vec3(0.88, 0.84, 0.72) * health_color.rgb, border);
+        out_col = vec4(col, mix(0.45, 0.85, border));
     }
     else if (overlay_kind == 2) {
         // Animated contracting ring + X ground marker for right-click move / rally point.
@@ -59,6 +58,36 @@ void main() {
             discard;
         }
         out_col = vec4(health_color.rgb, coverage * 0.9);
+    }
+    else if (overlay_kind == 4) {
+        // Placed 3x3 farm ground overlay: bare plowed earth during construction, taller crop rows when complete.
+        vec2 fw = max(fwidth(shape_position), vec2(0.005));
+        vec2 edge_dist = (1.0 - abs(shape_position)) / fw;
+        float border = 1.0 - smoothstep(1.8, 3.0, min(edge_dist.x, edge_dist.y));
+        float prog = clamp(marker_progress, 0.0, 1.0);
+        float ridge = smoothstep(-0.2, 0.65, sin(shape_position.x * 24.0));
+        float grain = fract(sin(dot(floor(shape_position * 28.0), vec2(12.9898, 78.233))) * 43758.5453);
+        vec3 trough_soil = vec3(0.31, 0.22, 0.13);
+        vec3 ridge_soil = mix(vec3(0.43, 0.31, 0.19), vec3(0.48, 0.35, 0.21), grain * 0.45);
+        vec3 bare_earth = mix(trough_soil, ridge_soil, ridge);
+        vec3 col;
+        float alpha;
+        if (prog < 0.995) {
+            // Under construction: strictly bare plowed soil, no grass/crops yet.
+            vec3 light_soil = vec3(0.47, 0.36, 0.23);
+            col = mix(light_soil, bare_earth, smoothstep(0.0, 0.9, prog));
+            col = mix(col, vec3(0.42, 0.30, 0.18), border * 0.75);
+            alpha = mix(mix(0.38, 0.88, prog), 0.92, border);
+        }
+        else {
+            // Completed farm: earth furrows with taller golden-green crop tufts along ridges.
+            float tuft = smoothstep(0.18, 0.85, grain) * ridge;
+            vec3 crop_col = mix(vec3(0.34, 0.48, 0.18), vec3(0.48, 0.58, 0.22), grain);
+            col = mix(bare_earth, crop_col, tuft * 0.92);
+            col = mix(col, vec3(0.46, 0.34, 0.20), border * 0.8);
+            alpha = mix(0.92, 0.96, border);
+        }
+        out_col = vec4(col, alpha);
     }
     else if (is_building) {
         vec2 fw = max(fwidth(shape_position), vec2(0.005));

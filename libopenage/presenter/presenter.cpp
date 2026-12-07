@@ -154,6 +154,98 @@ std::vector<nyan::fqon_t> research_prereq_techs(const gamestate::ActionOption &o
 	return result;
 }
 
+bool is_age_tech(const nyan::fqon_t &fqon) {
+	return fqon.ends_with(".FeudalAge")
+	       or fqon.ends_with(".CastleAge")
+	       or fqon.ends_with(".ImperialAge");
+}
+
+QString build_command_category(const gamestate::GameState &state,
+                               const nyan::fqon_t &subject) {
+	if (const auto it = state.command_categories.find(subject);
+	    it != state.command_categories.end() and not it->second.empty()) {
+		return QString::fromStdString(it->second);
+	}
+	const auto dot = subject.find_last_of('.');
+	const std::string_view name = dot == std::string::npos
+	                                  ? std::string_view{subject}
+	                                  : std::string_view{subject}.substr(dot + 1);
+	for (const std::string_view mil : {
+		     "Barracks",
+		     "ArcheryRange",
+		     "Stable",
+		     "SiegeWorkshop",
+		     "Outpost",
+		     "PalisadeWall",
+		     "PalisadeGate",
+		     "StoneWall",
+		     "FortifiedWall",
+		     "StoneGate",
+		     "Tower",
+		     "WatchTower",
+		     "GuardTower",
+		     "Keep",
+		     "BombardTower",
+		     "Castle",
+		     "Krepost",
+		     "Donjon",
+	     }) {
+		if (name == mil) {
+			return QStringLiteral("military");
+		}
+	}
+	return QStringLiteral("economic");
+}
+
+size_t build_sort_rank(const nyan::fqon_t &subject) {
+	const auto dot = subject.find_last_of('.');
+	const std::string_view name = dot == std::string::npos
+	                                  ? std::string_view{subject}
+	                                  : std::string_view{subject}.substr(dot + 1);
+	constexpr std::array<std::string_view, 32> order{{
+		// Economic buildings (5x3 grid order)
+		"House",
+		"Mill",
+		"MiningCamp",
+		"LumberCamp",
+		"Dock",
+		"Farm",
+		"Blacksmith",
+		"Market",
+		"Monastery",
+		"University",
+		"TownCenter",
+		"Wonder",
+		"Feitoria",
+		"Folwark",
+		"MuleCart",
+		"Caravanserai",
+		"FishingTrap",
+		// Military buildings (5x3 grid order)
+		"Barracks",
+		"ArcheryRange",
+		"Stable",
+		"SiegeWorkshop",
+		"Outpost",
+		"PalisadeWall",
+		"StoneWall",
+		"Tower",
+		"BombardTower",
+		"Castle",
+		"PalisadeGate",
+		"StoneGate",
+		"Krepost",
+		"Donjon",
+		"FortifiedWall",
+	}};
+	for (size_t idx = 0; idx < order.size(); ++idx) {
+		if (name == order[idx]) {
+			return idx;
+		}
+	}
+	return order.size();
+}
+
 } // namespace
 
 struct Presenter::HudCache {
@@ -576,7 +668,7 @@ void Presenter::init_input() {
 				const auto viewer = this->game_controller->get_controlled();
 				const auto selected = this->game_controller->get_selected();
 				const auto target = input::game::command_target(state, mouse.to_phys3(this->camera),
-				                                                 this->world_renderer->pick(mouse.x, mouse.y), viewer, now);
+				                                                 this->pick_entity_at(mouse), viewer, now);
 				if (target and std::ranges::find(selected, *this->pending_repair) != selected.end()) {
 					for (auto actor : selected) {
 						this->simulation->submit_player_event("game.economy_action", now, {
@@ -638,7 +730,7 @@ void Presenter::init_input() {
 			const auto state = this->simulation->get_game()->get_state();
 			Is_True(state != nullptr, ("Presenter::mouse_move: game state is null"));
 			attacking = input::game::is_attack_target(state, mouse.to_phys3(this->camera),
-			                                        this->world_renderer->pick(mouse.x, mouse.y),
+			                                        this->pick_entity_at(mouse),
 			                                        this->game_controller->get_controlled(),
 			                                        this->time_loop->get_clock()->get_time());
 		}
@@ -703,7 +795,7 @@ void Presenter::init_input() {
 		input::game::setup_defaults(engine_context, this->time_loop, this->simulation, this->camera,
 		                           [this](coord::input mouse) {
 			// The world framebuffer uses logical window dimensions.
-			return this->world_renderer->pick(mouse.x, mouse.y);
+			return this->pick_entity_at(mouse);
 		}, this->mission_hud ? this->mission_hud->command_bar_height() : 0);
 		this->input_manager->set_game_controller(game_controller);
 		input_ctx->set_game_bindings(engine_context);
@@ -1195,6 +1287,39 @@ std::optional<coord::phys3> Presenter::building_placement_at(const QPointF &poin
 	return position;
 }
 
+std::optional<gamestate::entity_id_t> Presenter::pick_entity_at(coord::input mouse) const {
+	if (this->world_renderer) {
+		if (const auto picked = this->world_renderer->pick(mouse.x, mouse.y)) {
+			return picked;
+		}
+	}
+	if (not this->simulation or not this->simulation->get_game() or not this->camera or not this->time_loop) {
+		return std::nullopt;
+	}
+	const auto state = this->simulation->get_game()->get_state();
+	const auto now = this->time_loop->get_clock()->get_time();
+	const auto world_pos = mouse.to_phys3(this->camera);
+	const double wx = world_pos.ne.to_double();
+	const double wy = world_pos.se.to_double();
+	for (const auto &[id, entity] : state->get_game_entities()) {
+		if (not entity or entity->is_dead() or not entity->definition.ends_with(".Farm")) {
+			continue;
+		}
+		const auto pos = entity->try_get_component_as<gamestate::component::Position>(
+			gamestate::component::component_t::POSITION);
+		if (not pos) {
+			continue;
+		}
+		const auto p = pos->get_positions().get(now);
+		auto fp = entity->has_footprint() ? entity->footprint() : gamestate::component::Footprint{};
+		fp.set_center(p.ne.to_double(), p.se.to_double());
+		if (fp.bounds().contains(wx, wy)) {
+			return id;
+		}
+	}
+	return std::nullopt;
+}
+
 void Presenter::update_building_preview() {
 	using Preview = renderer::world::WorldRenderStage::PlacementPreview;
 	std::optional<Preview> preview;
@@ -1211,7 +1336,7 @@ void Presenter::update_building_preview() {
 		}
 		else if (const auto point = this->window->get_pointer_position()) {
 			if (const auto position = this->building_placement_at(*point)) {
-				if (build.animation.empty()) {
+				if (build.animation.empty() or build.subject.ends_with(".Farm")) {
 					this->pending_farm_preview = *position;
 				}
 				else {
@@ -1626,15 +1751,26 @@ void Presenter::render() {
 							if (owner_player and not owner_player->allows_action(option.subject)) {
 								continue;
 							}
-							size_t slot_index = i;
+							size_t slot_index = option.kind == gamestate::ActionKind::Build
+							                      ? build_sort_rank(option.subject)
+							                      : i;
 							if (option.kind == gamestate::ActionKind::Research and owner_player) {
 								if (owner_player->has_researched(option.subject)) {
 									continue;
 								}
 								const auto prereqs = research_prereq_techs(option, *owner_player);
-								if (std::ranges::any_of(prereqs, [&](const nyan::fqon_t &req) {
-									    return not owner_player->has_researched(req);
-								    })) {
+								const bool has_unresearched_parent = std::ranges::any_of(
+									prereqs, [&](const nyan::fqon_t &req) {
+										if (is_age_tech(req) and not is_age_tech(option.subject)) {
+											return false;
+										}
+										if (option.subject.ends_with(".BombardTower") and req.ends_with(".Chemistry")) {
+											return false;
+										}
+										return research_index_by_subject.contains(req)
+										   and not owner_player->has_researched(req);
+									});
+								if (has_unresearched_parent) {
 									continue;
 								}
 								// Vertical tech lines replace the parent research's button slot.
@@ -1645,6 +1781,14 @@ void Presenter::render() {
 										entity->action_options[cur_idx], *owner_player);
 									bool moved = false;
 									for (const auto &req : cur_prereqs) {
+										if (is_age_tech(req)
+										    and not is_age_tech(entity->action_options[cur_idx].subject)) {
+											continue;
+										}
+										if (entity->action_options[cur_idx].subject.ends_with(".BombardTower")
+										    and req.ends_with(".Chemistry")) {
+											continue;
+										}
 										const auto it = research_index_by_subject.find(req);
 										if (it != research_index_by_subject.end()
 										    and visited_slots.insert(it->second).second) {
@@ -1695,8 +1839,9 @@ void Presenter::render() {
 									? (entity->unpacked ? QStringLiteral("Pack") : QStringLiteral("Unpack"))
 									: object_label(option.subject)},
 								{"build", option.kind == gamestate::ActionKind::Build},
-								{"category", state->command_categories.contains(option.subject)
-								                 ? QString::fromStdString(state->command_categories.at(option.subject)) : QString{}},
+								{"category", option.kind == gamestate::ActionKind::Build
+								                 ? build_command_category(*state, option.subject)
+								                 : QString{}},
 								{"research", option.kind == gamestate::ActionKind::Research},
 								{"transform", option.kind == gamestate::ActionKind::Transform},
 								{"detail", cost.join(QStringLiteral(" · "))},
@@ -1731,6 +1876,27 @@ void Presenter::render() {
 				this->hud_cache->last_production_queue = production_queue;
 				this->mission_hud->set_production_queue(std::move(production_queue));
 			}
+		}
+	}
+	if (this->simulation and this->simulation->get_game() and this->time_loop) {
+		const auto state = this->simulation->get_game()->get_state();
+		const auto farm_time = this->time_loop->get_clock()->get_time();
+		for (const auto &[id, entity] : state->get_game_entities()) {
+			if (not entity or entity->is_dead() or not entity->definition.ends_with(".Farm")) {
+				continue;
+			}
+			const auto pos = entity->try_get_component_as<gamestate::component::Position>(
+				gamestate::component::component_t::POSITION);
+			if (not pos) {
+				continue;
+			}
+			const auto build = entity->try_get_component_as<gamestate::component::Build>(
+				gamestate::component::component_t::BUILD);
+			const float progress = (build and build->is_under_construction())
+			                           ? std::clamp(static_cast<float>(build->get_progress() / 100.0), 0.0f, 0.99f)
+			                           : 1.0f;
+			quads.push_back({pos->get_positions().get(farm_time).to_scene3().to_world_space(),
+			                 1.5f, 1.5f, {1.0f, 1.0f, 1.0f, 1.0f}, -1.0f, 0.0f, true, 4, progress});
 		}
 	}
 	if (this->pending_farm_preview) {

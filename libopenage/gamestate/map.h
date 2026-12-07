@@ -93,6 +93,9 @@ public:
 		const std::shared_ptr<scenario::StaticOccupancyGrid> &occupancy,
 		const std::map<entity_id_t, component::FootprintBounds> &obstacles);
 
+	/** Add a static obstacle (e.g., newly placed building) and rebuild navigation. */
+	void add_static_obstacle(entity_id_t id, const component::FootprintBounds &bounds);
+
 	/** Remove a static obstacle (e.g., depleted tree or destroyed building) and rebuild navigation. */
 	void remove_static_obstacle(entity_id_t id);
 

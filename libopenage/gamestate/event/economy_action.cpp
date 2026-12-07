@@ -156,11 +156,12 @@ FootprintBounds bounds_at(const GameEntity &entity, const coord::phys3 &pos) {
 	return footprint.bounds();
 }
 
-bool can_place(const Map &map, GameEntity &entity, const coord::phys3 &pos) {
+bool can_place(const Map &map, GameEntity &entity, const coord::phys3 &pos,
+               entity_id_t ignore_entity = 0) {
 	if (entity.has_component(component_t::BUILD)
 	    or entity.definition.ends_with(".Dock")
 	    or entity.definition.ends_with(".FishingTrap")) {
-		return naval::is_building_terrain_valid(map, entity, pos);
+		return naval::is_building_terrain_valid(map, entity, pos, ignore_entity);
 	}
 	auto nav = map.get_navigation_service(entity);
 	const auto b = bounds_at(entity, pos);
@@ -283,8 +284,21 @@ void place(GameState &game, const std::shared_ptr<GameEntity> &entity, player_id
 	component->set_position(at, position);
 	entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP)->set_owner(at, owner);
 	game.add_game_entity(entity);
-	register_entity_in_dynamic_occupancy(*game.get_map(), *entity,
-	                                     position.ne.to_double(), position.se.to_double());
+	if (not entity->definition.ends_with(".Farm")) {
+		if (entity->has_component(component_t::BUILD)
+		    and entity->has_footprint()
+		    and entity->footprint().blocks_pathfinding()) {
+			auto fp = entity->footprint();
+			fp.set_is_static(true);
+			fp.set_center(position.ne.to_double(), position.se.to_double());
+			entity->set_footprint(fp);
+			game.get_map()->add_static_obstacle(entity->get_id(), fp.bounds());
+		}
+		else {
+			register_entity_in_dynamic_occupancy(*game.get_map(), *entity,
+			                                     position.ne.to_double(), position.se.to_double());
+		}
+	}
 	if (auto activity = entity->try_get_component_as<component::Activity>(component_t::ACTIVITY)) {
 		activity->init(at);
 		entity->get_manager()->run_activity_system(at);
@@ -385,9 +399,41 @@ std::optional<BuildingPlacementGraphic> building_placement_graphic(
 
 coord::phys3 building_placement_center(const nyan::fqon_t &building, const coord::phys3 &position) {
 	const auto tile = position.to_tile();
-	return (building.ends_with(".Dock") or building.ends_with(".FishingTrap"))
-	           ? tile.to_phys3_center()
-	           : tile.to_phys3();
+	const auto dot = building.find_last_of('.');
+	const std::string_view name = dot == std::string::npos
+	                                  ? std::string_view{building}
+	                                  : std::string_view{building}.substr(dot + 1);
+	for (const std::string_view odd : {
+		     "Dock",
+		     "FishingTrap",
+		     "Farm",
+		     "Folwark",
+		     "Barracks",
+		     "ArcheryRange",
+		     "Stable",
+		     "Blacksmith",
+		     "Monastery",
+		     "SiegeWorkshop",
+		     "Outpost",
+		     "PalisadeWall",
+		     "StoneWall",
+		     "FortifiedWall",
+		     "PalisadeGate",
+		     "StoneGate",
+		     "Tower",
+		     "WatchTower",
+		     "GuardTower",
+		     "Keep",
+		     "BombardTower",
+		     "Wonder",
+		     "Krepost",
+		     "Donjon",
+	     }) {
+		if (name == odd) {
+			return tile.to_phys3_center();
+		}
+	}
+	return tile.to_phys3();
 }
 
 bool action_available(const ActionOption &option, const GameState &game, const Player &player, const time::time_t &at) {
@@ -905,15 +951,24 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		auto build = building->try_get_component_as<component::Build>(component_t::BUILD);
 		const auto visibility = game->visibility(owner);
 		const auto tile = center.to_tile();
-		if (not build or not can_place(*game->get_map(), *building, center)
-		    or overlaps_existing_building(*game, *building, center, at)
-		    or (visibility and visibility->at(tile.ne, tile.se) == TileVisibility::Unexplored)) {
+		const bool place_ok = build and can_place(*game->get_map(), *building, center, id);
+		const bool overlaps_ok = not overlaps_existing_building(*game, *building, center, at);
+		const bool vis_ok = not visibility or visibility->at(tile.ne, tile.se) != TileVisibility::Unexplored;
+		if (not place_ok or not overlaps_ok or not vis_ok) {
+			log::log(INFO << "Build rejected for " << option->subject << " at ("
+			              << center.ne.to_double() << "," << center.se.to_double()
+			              << "): can_place=" << place_ok
+			              << " no_overlap=" << overlaps_ok
+			              << " explored=" << vis_ok);
 			error_feedback("Cannot build at this location.");
 			return;
 		}
 		const auto from = position_of(*actor, at);
 		auto route = build_route(*game->get_map(), *actor, from, *building, center);
 		if (route.empty()) {
+			log::log(INFO << "Build route empty for " << option->subject << " at ("
+			              << center.ne.to_double() << "," << center.se.to_double()
+			              << ") from (" << from.ne.to_double() << "," << from.se.to_double() << ")");
 			error_feedback("The villager cannot reach this building site.");
 			return;
 		}
@@ -929,6 +984,49 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 			at, params.get("building_angle", coord::phys_angle_t{0}));
 		this->factory->attach_entity_renderer(building);
 		place(*game, building, owner, center, at);
+		if (not building->definition.ends_with(".Farm") and building->has_footprint()) {
+			const auto b_bounds = bounds_at(*building, center);
+			const auto a_bounds = bounds_at(*actor, from);
+			if (b_bounds.overlaps(a_bounds)) {
+				const auto nav = game->get_map()->get_navigation_service(*actor);
+				const auto occ = game->get_map()->get_dynamic_occupancy();
+				const pathfinding::MoverFootprint mover{
+					actor->has_footprint() ? actor->footprint().radius_x() : 0.2,
+					actor->has_footprint() ? actor->footprint().radius_y() : 0.2,
+				};
+				std::optional<coord::phys3> best_exit;
+				double best_d = std::numeric_limits<double>::max();
+				for (const auto &cand : neighbours(*building, center, 1)) {
+					const double cx = cand.ne.to_double();
+					const double cy = cand.se.to_double();
+					const component::FootprintBounds cb{
+						cx - mover.radius_x, cy - mover.radius_y,
+						cx + mover.radius_x, cy + mover.radius_y,
+					};
+					if (b_bounds.overlaps(cb)) {
+						continue;
+					}
+					if (nav and not nav->is_position_clear(cx, cy, mover)) {
+						continue;
+					}
+					if (occ and not occ->can_occupy(actor->get_id(), cb)) {
+						continue;
+					}
+					const double d = std::hypot(cx - from.ne.to_double(), cy - from.se.to_double());
+					if (d < best_d) {
+						best_d = d;
+						best_exit = cand;
+					}
+				}
+				if (best_exit) {
+					actor->try_get_component_as<component::Position>(component_t::POSITION)->set_position(at, *best_exit);
+					if (occ) {
+						occ->update_entity(actor->get_id(), a_bounds, bounds_at(*actor, *best_exit));
+					}
+					route = {*best_exit};
+				}
+			}
+		}
 
 		const auto selected_helpers = params.get("builders", std::vector<entity_id_t>{});
 		std::set<entity_id_t> helper_ids{selected_helpers.begin(), selected_helpers.end()};

@@ -143,13 +143,26 @@ void Map::set_terrain_navigation(
 }
 
 
-void Map::remove_static_obstacle(entity_id_t id) {
-	if (not this->static_occupancy or this->static_obstacle_bounds.erase(id) == 0) {
+void Map::add_static_obstacle(entity_id_t id, const component::FootprintBounds &bounds) {
+	auto occ = this->static_occupancy;
+	if (not occ) {
 		return;
 	}
-	this->static_occupancy->release(id);
+	occ->occupy(id, bounds, true);
+	this->static_obstacle_bounds[id] = bounds;
 	auto updated = this->static_obstacle_bounds;
-	this->set_terrain_navigation(this->static_occupancy, updated);
+	this->set_terrain_navigation(occ, updated);
+}
+
+
+void Map::remove_static_obstacle(entity_id_t id) {
+	auto occ = this->static_occupancy;
+	if (not occ or this->static_obstacle_bounds.erase(id) == 0) {
+		return;
+	}
+	occ->release(id);
+	auto updated = this->static_obstacle_bounds;
+	this->set_terrain_navigation(occ, updated);
 }
 
 

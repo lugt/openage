@@ -116,8 +116,8 @@ bool GridAStarPathfinder::walkable_for_mover(
 	const double cx = static_cast<double>(c.x) + 0.5;
 	const double cy = static_cast<double>(c.y) + 0.5;
 	for (const auto &bounds : it->second) {
-		if (cx >= bounds.min_x && cx < bounds.max_x
-		    && cy >= bounds.min_y && cy < bounds.max_y) {
+		if (cx > bounds.min_x + 1e-6 && cx < bounds.max_x - 1e-6
+		    && cy > bounds.min_y + 1e-6 && cy < bounds.max_y - 1e-6) {
 			return false;
 		}
 	}
@@ -173,8 +173,8 @@ bool GridAStarPathfinder::is_position_clear(double x, double y) const {
 		return true;
 	}
 	for (const auto &bounds : it->second) {
-		if (x >= bounds.min_x && x < bounds.max_x
-		    && y >= bounds.min_y && y < bounds.max_y) {
+		if (x > bounds.min_x + 1e-6 && x < bounds.max_x - 1e-6
+		    && y > bounds.min_y + 1e-6 && y < bounds.max_y - 1e-6) {
 			return false;
 		}
 	}

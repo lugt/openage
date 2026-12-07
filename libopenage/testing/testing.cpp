@@ -130,6 +130,14 @@ void adjacent_resource_gather_slots() {
 	gamestate::tests::adjacent_resource_gather_slots();
 }
 
+void dense_building_placement_and_corridor_astar() {
+	gamestate::tests::dense_building_placement_and_corridor_astar();
+}
+
+void building_placement_and_corridor_edge_cases() {
+	gamestate::tests::building_placement_and_corridor_edge_cases();
+}
+
 void dynamic_dropoff_selection() {
 	gamestate::tests::dynamic_dropoff_selection();
 }
