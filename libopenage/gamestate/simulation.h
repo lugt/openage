@@ -159,6 +159,8 @@ public:
 	                      const std::string &takeover_ai_config = {});
 	/** Prepare the recorded AI profiles and validate the replay seat. */
 	void initialize_replay(const std::string &ai_config);
+	/** Restore a standalone save before starting, retaining it as the origin when recording. */
+	void initialize_from_save(const std::string &path, player_id_t player);
 	/** Write the replay through the last completed batch. An empty path uses the configured exit destination. */
 	void export_replay(const std::string &path = {}) const;
 	/** Submit a player order through the recording/playback boundary. */

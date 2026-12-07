@@ -24,6 +24,12 @@ class GameSimulation;
 OAAPI std::string dump_save(const std::string &snapshot);
 
 /**
+ * Encode normalized V2 records for the native save loader.
+ * pxd: string pack_save(const string &records) except +
+ */
+OAAPI std::string pack_save(const std::string &records);
+
+/**
  * Metadata for a saved game file on disk.
  */
 struct SaveSlotInfo {
@@ -52,11 +58,13 @@ public:
 
 	static bool load_from_file(GameSimulation &sim,
 	                           const std::string &file_path,
-	                           std::string *error_out = nullptr);
+	                           std::string *error_out = nullptr,
+	                           std::string *initial_snapshot = nullptr);
 
 	/** Open a save in a freshly initialized game using the selected human seat. */
 	static bool load_for_play(GameSimulation &sim, const std::string &file_path,
-	                          uint64_t player, std::string *error_out = nullptr);
+	                          uint64_t player, std::string *error_out = nullptr,
+	                          std::string *initial_snapshot = nullptr);
 
 	static std::vector<SaveSlotInfo> list_saves(const std::string &saves_dir);
 };

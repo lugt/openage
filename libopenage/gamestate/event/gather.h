@@ -12,6 +12,9 @@ namespace openage::gamestate::event {
 
 class GatherHandler final : public openage::event::OnceEventHandler {
 public:
+	/** Stable phase IDs used by saved gather continuations. */
+	enum class Phase : uint8_t { Start = 0, Seek = 1, Harvest = 2, Collect = 3, Return = 4, Deposit = 5 };
+
 	using Delivery = std::function<void(GameState &, player_id_t, time::time_t)>;
 	explicit GatherHandler(Delivery delivery);
 

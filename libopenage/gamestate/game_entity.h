@@ -31,6 +31,7 @@ class RenderEntity;
 
 namespace gamestate {
 class GameEntityManager;
+class GameState;
 class Player;
 
 namespace component {
@@ -166,6 +167,8 @@ public:
 	void add_damage_animation(double max_health_percent, std::string path);
 	void render_damage(const time::time_t &time, int64_t previous_hp, int64_t current_hp, int64_t max_hp);
 	bool play_animation(const nyan::Object &ability, const time::time_t &time);
+	/** Rebuild the current action animation from restored simulation state. */
+	void refresh_action_animation(const GameState &state, const time::time_t &at);
 
 	/**
 	 * Set the event manager of this entity.

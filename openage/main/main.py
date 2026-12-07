@@ -28,7 +28,7 @@ def init_subparser(cli: ArgumentParser):
     replay = cli.add_mutually_exclusive_group()
     replay.add_argument("--record-replay", metavar="FILE", help="export a native replay on exit")
     replay.add_argument("--play-replay", metavar="FILE", help="play a native replay")
-    replay.add_argument("--load-save", metavar="FILE", help="continue a native save in its original scenario")
+    cli.add_argument("--load-save", metavar="FILE", help="continue a native save in its original scenario")
     cli.add_argument("--save-player", type=int, metavar="ID", help="control this player when opening a save")
     cli.add_argument("--replay-player", type=int, metavar="ID", help="view and take over this player")
     cli.add_argument("--takeover-ai-config", metavar="FILE", help="JSON replacement AI profiles on takeover")
@@ -156,6 +156,8 @@ def main(args, error):
         error("--save-player requires --load-save and a nonnegative player ID")
     if args.load_save and args.ai_config:
         error("--load-save requires a checkpoint without active AI")
+    if args.load_save and args.play_replay:
+        error("--play-replay supplies its own initial state")
     if args.takeover_at is not None or args.replay_player is not None:
         if not args.play_replay:
             error("--takeover-at and --replay-player require --play-replay")

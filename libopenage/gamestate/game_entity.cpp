@@ -3,6 +3,7 @@
 #include "game_entity.h"
 
 #include <algorithm>
+#include <iterator>
 
 #include "error/error.h"
 #include "gamestate/api/ability.h"
@@ -10,12 +11,15 @@
 #include "gamestate/api/types.h"
 #include "gamestate/api/property.h"
 #include "gamestate/component/api/idle.h"
+#include "gamestate/component/api/gather.h"
 #include "gamestate/component/api/move.h"
 #include "gamestate/component/base_component.h"
 #include "gamestate/component/internal/ownership.h"
 #include "gamestate/component/internal/position.h"
+#include "gamestate/game_state.h"
 #include "gamestate/player.h"
 #include "log/message.h"
+#include "pathfinding/work_approach.h"
 #include "renderer/stages/world/render_entity.h"
 
 namespace openage::gamestate {
@@ -182,6 +186,43 @@ bool GameEntity::play_animation(const nyan::Object &ability, const time::time_t 
 	}
 	this->render_update(time, path);
 	return true;
+}
+
+void GameEntity::refresh_action_animation(const GameState &state, const time::time_t &at) {
+	if (not this->render_entity) {
+		return;
+	}
+	if (this->is_harvestable_carcass() or (this->resource_spot and this->resource_spot->felled)) {
+		const auto &path = this->is_harvestable_carcass() and not this->corpse_animation.empty()
+			? this->corpse_animation : this->death_animation;
+		if (not path.empty()) {
+			this->render_update(at, path);
+		}
+		return;
+	}
+	const auto position = this->try_get_component_as<component::Position>(component::component_t::POSITION);
+	if (const auto move = this->try_get_component_as<component::Move>(component::component_t::MOVE); move and position) {
+		const auto &keys = position->get_positions().get_container();
+		const auto end = std::prev(keys.end())->time();
+		if (end > at and this->play_animation(move->get_ability(), at)) {
+			if (const auto idle = this->try_get_component_as<component::Idle>(component::component_t::IDLE)) {
+				this->play_animation(idle->get_ability(), end);
+			}
+			return;
+		}
+	}
+	const auto gather = this->try_get_component_as<component::Gather>(component::component_t::GATHER);
+	if (gather and position and gather->target_spot_id != 0 and state.has_game_entity(gather->target_spot_id)) {
+		const auto spot = state.get_game_entity(gather->target_spot_id);
+		const auto spot_pos = spot->try_get_component_as<component::Position>(component::component_t::POSITION);
+		if (spot->resource_spot and spot_pos and pathfinding::is_within_work_reach(*this, position->get_positions().get(at),
+		                                                                        *spot, spot_pos->get_positions().get(at))) {
+			const auto spec = gather->find_spec(spot->resource_spot->definition);
+			if (spec and spec->ability) {
+				this->play_animation(*spec->ability, at);
+			}
+		}
+	}
 }
 
 void GameEntity::set_manager(const std::shared_ptr<GameEntityManager> &manager) {

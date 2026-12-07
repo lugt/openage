@@ -177,10 +177,7 @@ void Engine::initialize_runtime(const std::string &ai_config, const std::string 
 			this->simulation->initialize();
 			this->simulation->initialize_replay(ai_config);
 			if (not load_save.empty()) {
-				std::string error;
-				if (not gamestate::GameSaveManager::load_for_play(*this->simulation, load_save, save_player, &error)) {
-					throw Error{MSG(err) << error};
-				}
+				this->simulation->initialize_from_save(load_save, save_player);
 				log::log(INFO << "Loaded save " << load_save << " as player " << save_player);
 			}
 		}

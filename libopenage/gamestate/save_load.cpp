@@ -3,6 +3,7 @@
 #include "save_load.h"
 
 #include <algorithm>
+#include <any>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -26,13 +27,16 @@
 #include "event/event.h"
 #include "event/event_loop.h"
 #include "gamestate/component/api/build.h"
+#include "gamestate/component/api/gather.h"
 #include "gamestate/component/api/live.h"
+#include "gamestate/component/api/move.h"
 #include "gamestate/component/internal/activity.h"
 #include "gamestate/component/internal/ownership.h"
 #include "gamestate/component/internal/position.h"
 #include "gamestate/component/types.h"
 #include "gamestate/entity_factory.h"
 #include "gamestate/event/economy_action.h"
+#include "gamestate/event/gather.h"
 #include "gamestate/event/send_command.h"
 #include "gamestate/game.h"
 #include "gamestate/game_entity.h"
@@ -60,11 +64,34 @@ namespace {
 const nyan::fqon_t ATTR_HEALTH = "de2_base.data.util.attribute.types.Health";
 constexpr std::string_view SAVE_VERSION = "OPENAGE_SAVE_V2";
 using ProductionCheckpoint = event::EconomyActionHandler::Checkpoint;
+using GatherPhase = event::GatherHandler::Phase;
 
 struct ProductionCompletion {
 	entity_id_t actor;
 	time::time_t at;
 	uint64_t token = 0;
+};
+
+struct SavedResource {
+	int64_t remaining;
+	bool felled;
+	bool dead;
+};
+
+struct SavedGather {
+	uint64_t order;
+	entity_id_t target;
+	std::string resource;
+	uint32_t retries;
+	component::GatherCargo cargo;
+	std::optional<coord::phys3> last_spot;
+};
+
+struct SavedAction {
+	entity_id_t actor;
+	time::time_t at;
+	std::string handler;
+	openage::event::EventHandler::param_map::map_t params;
 };
 
 std::string escape_field(std::string_view input) {
@@ -183,14 +210,20 @@ constexpr RecordSchema schemas[]{
 	{"PROD", 1, "PRODUCTION", "u"},
 	{"PROD", 2, "JOB", "uuuiidussdc"},
 	{"PROD", 3, "COMPLETION", "ui"},
+	{"ACTN", 1, "RESOURCE_STATE", "uiuu"},
+	{"ACTN", 2, "GATHER_STATE", "uuusussiiiiu"},
+	{"ACTN", 3, "GATHER_STEP", "uiuuuuu"},
+	{"ACTN", 4, "MOVE_WAYPOINT", "uiiiii"},
+	{"ACTN", 5, "MOVE_ARRIVAL", "uisii"},
+	{"ACTN", 6, "MOVE_RETRY", "uiiiiu"},
 };
 
-constexpr std::string_view sections[]{"META", "PLAY", "VISI", "ENTS", "ECON", "PROD", "CURV"};
+constexpr std::string_view sections[]{"META", "PLAY", "VISI", "ENTS", "ECON", "PROD", "CURV", "ACTN"};
 
 constexpr uint16_t compact_version = 2;
 
 bool uses_strings(std::string_view tag) {
-	return tag == "PLAY" or tag == "ENTS" or tag == "ECON" or tag == "PROD";
+	return tag == "PLAY" or tag == "ENTS" or tag == "ECON" or tag == "PROD" or tag == "ACTN";
 }
 
 uint64_t visibility_tiles(uint64_t width, uint64_t height) {
@@ -377,7 +410,8 @@ std::string pack_snapshot(std::string text) {
 		const bool entity_section = tag == "ENTS";
 		const auto version = entity_section ? entity_block_version
 		                   : uses_strings(tag) or tag == "VISI" ? compact_version : save_container::section_version;
-		payloads.push_back({std::string{tag}, {}, version, save_container::required, not entity_section});
+		payloads.push_back({std::string{tag}, {}, version,
+		                    tag == "ACTN" ? uint16_t{0} : save_container::required, not entity_section});
 	}
 	std::optional<entity_id_t> previous_entity_id;
 	std::istringstream in{std::move(text)};
@@ -432,6 +466,7 @@ std::string pack_snapshot(std::string text) {
 	}
 	const auto entities = std::ranges::find(payloads, "ENTS", &save_container::Section::tag);
 	entities->data = pack_entity_blocks(entities->data);
+	std::erase_if(payloads, [](const auto &section) { return section.tag == "ACTN" and section.data.empty(); });
 	payloads.push_back({"STRS", strings.encode()});
 	return save_container::encode(payloads);
 }
@@ -451,7 +486,8 @@ void unpack_section(std::ostream &out, std::istream &in, const save_container::E
 	                     or (compact and (uses_strings(entry.tag) or entry.tag == "VISI"))
 	                     or entity_blocks);
 	const bool required = entry.flags & save_container::required;
-	ENSURE(inspect or (known and entry.flags == save_container::required) or (not known and not required),
+	const auto expected_flags = entry.tag == "ACTN" ? 0 : save_container::required;
+	ENSURE(inspect or (known and entry.flags == expected_flags) or (not known and not required),
 	       "Unsupported required save section " << entry.tag << " version " << entry.version);
 	if (inspect) {
 		print_section_info(out, entry);
@@ -531,7 +567,7 @@ std::string decode_snapshot(std::string_view bytes, bool inspect) {
 	out << std::setprecision(std::numeric_limits<double>::max_digits10);
 	for (const auto tag : sections) {
 		const auto entry = std::ranges::find(directory, tag, &save_container::Entry::tag);
-		ENSURE(inspect or tag == "CURV" or entry != directory.end(), "Missing save section " << tag);
+		ENSURE(inspect or tag == "CURV" or tag == "ACTN" or entry != directory.end(), "Missing save section " << tag);
 		if (entry != directory.end()) {
 			unpack_section(out, in, *entry, inspect, strings ? &*strings : nullptr);
 		}
@@ -594,6 +630,57 @@ void write_production(std::ostream &out, const ProductionCheckpoint &checkpoint,
 	ENSURE(active.empty(), "A production job is missing its scheduled completion");
 }
 
+void write_actions(std::ostream &out, const openage::event::EventLoop &loop, const GameState &state,
+                   const std::set<entity_id_t> &entities) {
+	for (const auto &scheduled : loop.get_queue().get_event_queue().get_sorted_events()) {
+		const auto &handler = scheduled->get_eventhandler()->id();
+		const auto &params = scheduled->get_params();
+		const auto at = scheduled->get_time().get_raw_value();
+		if (scheduled->get_entity().expired()) {
+			continue;
+		}
+		if (handler == "game.gather") {
+			const auto worker = params.get("worker_id", entity_id_t{});
+			if (not entities.contains(worker)) {
+				continue;
+			}
+			const auto gather = state.get_game_entity(worker)->try_get_component_as<component::Gather>(component::component_t::GATHER);
+			const auto phase = params.get("phase", GatherPhase::Start);
+			if (not gather or (phase != GatherPhase::Start and params.get("order", uint64_t{}) != gather->order)) {
+				continue;
+			}
+			out << "GATHER_STEP|" << worker << '|' << at << '|' << params.get("resource_id", entity_id_t{})
+			    << '|' << static_cast<unsigned>(phase) << '|' << params.get("depot", entity_id_t{})
+			    << '|' << params.get("manual_depot", entity_id_t{}) << '|' << params.get("fell_strike", false) << '\n';
+		}
+		else if (handler == "game.waypoint_reached" or handler == "game.movement_arrived") {
+			const auto actor = params.get("entity_id", entity_id_t{});
+			if (not entities.contains(actor)) {
+				continue;
+			}
+			const auto x = params.get("waypoint_x", int64_t{});
+			const auto y = params.get("waypoint_y", int64_t{});
+			if (handler == "game.waypoint_reached") {
+				out << "MOVE_WAYPOINT|" << actor << '|' << at << '|' << x << '|' << y
+				    << '|' << params.get("segment_index", int64_t{}) << '|' << params.get("segment_count", int64_t{}) << '\n';
+			}
+			else if (params.check_type<coord::phys3>("retry_target")) {
+				const auto move = state.get_game_entity(actor)->try_get_component_as<component::Move>(component::component_t::MOVE);
+				if (move and params.get("generation", uint64_t{}) == move->generation) {
+					const auto point = params.get("retry_target", coord::phys3{0, 0, 0});
+					out << "MOVE_RETRY|" << actor << '|' << at << '|' << point.ne.get_raw_value()
+					    << '|' << point.se.get_raw_value() << '|' << point.up.get_raw_value()
+					    << '|' << params.get("attempt", uint32_t{}) << '\n';
+				}
+			}
+			else {
+				out << "MOVE_ARRIVAL|" << actor << '|' << at << '|' << escape_field(params.get("status", std::string{"OK"}))
+				    << '|' << x << '|' << y << '\n';
+			}
+		}
+	}
+}
+
 void read_job(ProductionCheckpoint &checkpoint, const std::vector<std::string> &fields) {
 	ENSURE(fields.size() >= 11 and (fields.size() - 11) % 2 == 0, "Malformed production job");
 	const auto actor = parse_integer<entity_id_t>(fields[1]);
@@ -614,6 +701,55 @@ void read_job(ProductionCheckpoint &checkpoint, const std::vector<std::string> &
 		parse_decimal(fields[6]),
 		parse_integer<uint64_t>(fields[3]),
 	});
+}
+
+coord::phys3 read_point(const std::vector<std::string> &fields, size_t first) {
+	using raw = coord::phys_t::raw_type;
+	return {coord::phys_t::from_raw_value(parse_integer<raw>(fields[first])),
+	        coord::phys_t::from_raw_value(parse_integer<raw>(fields[first + 1])),
+	        coord::phys_t::from_raw_value(parse_integer<raw>(fields[first + 2]))};
+}
+
+bool read_flag(std::string_view value) {
+	ENSURE(value == "0" or value == "1", "Invalid saved action flag");
+	return value == "1";
+}
+
+SavedAction read_action(const std::vector<std::string> &fields) {
+	SavedAction action{parse_integer<entity_id_t>(fields.at(1)),
+	                   time::time_t::from_raw_value(parse_integer<int64_t>(fields.at(2))), {}, {}};
+	if (fields[0] == "GATHER_STEP") {
+		ENSURE(fields.size() == 8, "Malformed gather step");
+		const auto phase = parse_integer<unsigned>(fields[4]);
+		ENSURE(phase <= static_cast<unsigned>(GatherPhase::Deposit), "Unknown saved gather phase");
+		action.handler = "game.gather";
+		action.params = {{"resource_id", parse_integer<entity_id_t>(fields[3])},
+		                 {"phase", static_cast<GatherPhase>(phase)},
+		                 {"depot", parse_integer<entity_id_t>(fields[5])},
+		                 {"manual_depot", parse_integer<entity_id_t>(fields[6])},
+		                 {"fell_strike", read_flag(fields[7])}};
+	}
+	else if (fields[0] == "MOVE_RETRY") {
+		ENSURE(fields.size() == 7, "Malformed movement retry");
+		action.handler = "game.movement_arrived";
+		action.params = {{"retry_target", read_point(fields, 3)},
+		                 {"attempt", parse_integer<uint32_t>(fields[6])}};
+	}
+	else if (fields[0] == "MOVE_WAYPOINT") {
+		ENSURE(fields.size() == 7, "Malformed movement waypoint");
+		action.handler = "game.waypoint_reached";
+		action.params = {{"waypoint_x", parse_integer<int64_t>(fields[3])},
+		                 {"waypoint_y", parse_integer<int64_t>(fields[4])},
+		                 {"segment_index", parse_integer<int64_t>(fields[5])},
+		                 {"segment_count", parse_integer<int64_t>(fields[6])}};
+	}
+	else {
+		ENSURE(fields.size() == 6, "Malformed movement arrival");
+		action.handler = "game.movement_arrived";
+		action.params = {{"status", fields[3]}, {"waypoint_x", parse_integer<int64_t>(fields[4])},
+		                 {"waypoint_y", parse_integer<int64_t>(fields[5])}};
+	}
+	return action;
 }
 
 } // namespace
@@ -712,7 +848,7 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 
 	std::vector<entity_id_t> entity_ids;
 	for (const auto &[eid, entity] : state->get_game_entities()) {
-		if (entity and not entity->is_dead()) {
+		if (entity and (not entity->is_dead() or entity->is_harvestable_carcass())) {
 			entity_ids.push_back(eid);
 		}
 	}
@@ -757,13 +893,54 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 			out << "TRADE_ROUTE|" << eid << "|" << trade.home_post << "|" << trade.target_post
 			    << "|" << trade.carried_gold << "|" << trade.active << "|" << trade.returning << "\n";
 		}
+		if (const auto &spot = entity->resource_spot) {
+			out << "RESOURCE_STATE|" << eid << '|' << spot->remaining.load() << '|' << spot->felled << '|' << entity->is_dead() << '\n';
+		}
+		if (const auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER)) {
+			const auto cargo = gather->get_cargo();
+			if (gather->order != 0 or cargo.amount != 0) {
+				const auto point = gather->last_spot_pos.value_or(coord::phys3{0, 0, 0});
+				out << "GATHER_STATE|" << eid << '|' << gather->order << '|' << gather->target_spot_id
+				    << '|' << escape_field(gather->target_resource) << '|' << gather->retry_count
+				    << '|' << escape_field(cargo.resource) << '|' << escape_field(cargo.container) << '|' << cargo.amount
+				    << '|' << point.ne.get_raw_value() << '|' << point.se.get_raw_value() << '|' << point.up.get_raw_value()
+				    << '|' << gather->last_spot_pos.has_value() << '\n';
+			}
+		}
 	}
 	write_production(out, handler->checkpoint(), *loop, saved_entities);
+	write_actions(out, *loop, *state, saved_entities);
 	return pack_snapshot(std::move(out).str());
 }
 
 std::string dump_save(const std::string &snapshot) {
 	return decode_snapshot(snapshot, true);
+}
+
+std::string pack_save(const std::string &records) {
+	std::istringstream input{records};
+	std::string text;
+	bool has_header = false;
+	bool has_production = false;
+	for (std::string line; std::getline(input, line);) {
+		if (line.ends_with('\r')) {
+			line.pop_back();
+		}
+		if (line.empty() or line.starts_with('#')) {
+			continue;
+		}
+		const auto name = std::string_view{line}.substr(0, line.find('|'));
+		ENSURE(has_header != (name == SAVE_VERSION), "Expected exactly one V2 save header at the beginning");
+		has_header = true;
+		if (name == "PRODUCTION") {
+			ENSURE(not has_production, "Duplicate production checkpoint");
+			has_production = true;
+		}
+		text += line;
+		text += '\n';
+	}
+	ENSURE(has_header and has_production, "Expected V2 save metadata and a production checkpoint");
+	return pack_snapshot(std::move(text));
 }
 
 bool GameSaveManager::deserialize(GameSimulation &sim,
@@ -867,6 +1044,9 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		std::vector<curve::Keyframe<coord::phys_angle_t>> angles;
 	};
 	std::map<entity_id_t, PositionCurves> curves;
+	std::map<entity_id_t, SavedResource> resource_states;
+	std::map<entity_id_t, SavedGather> gather_states;
+	std::vector<SavedAction> actions;
 	ProductionCheckpoint production;
 	std::vector<ProductionCompletion> completions;
 	bool has_production = false;
@@ -894,7 +1074,24 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 			continue;
 		}
 		try {
-			if (not legacy and (f[0] == "POSITION_KEY" or f[0] == "ANGLE_KEY")) {
+			if (f[0] == "RESOURCE_STATE") {
+				ENSURE(f.size() == 5, "Malformed resource state");
+				const SavedResource record{parse_integer<int64_t>(f[2]), read_flag(f[3]), read_flag(f[4])};
+				ENSURE(record.remaining >= 0 and resource_states.emplace(parse_integer<entity_id_t>(f[1]), record).second,
+				       "Invalid or duplicate resource state");
+			}
+			else if (f[0] == "GATHER_STATE") {
+				ENSURE(f.size() == 13, "Malformed gather state");
+				SavedGather record{parse_integer<uint64_t>(f[2]), parse_integer<entity_id_t>(f[3]), f[4],
+				                   parse_integer<uint32_t>(f[5]), {parse_integer<int64_t>(f[8]), f[6], f[7]},
+				                   read_flag(f[12]) ? std::optional{read_point(f, 9)} : std::nullopt};
+				ENSURE(record.cargo.amount >= 0 and gather_states.emplace(parse_integer<entity_id_t>(f[1]), std::move(record)).second,
+				       "Invalid or duplicate gather state");
+			}
+			else if (f[0] == "GATHER_STEP" or f[0] == "MOVE_RETRY" or f[0] == "MOVE_WAYPOINT" or f[0] == "MOVE_ARRIVAL") {
+				actions.push_back(read_action(f));
+			}
+			else if (not legacy and (f[0] == "POSITION_KEY" or f[0] == "ANGLE_KEY")) {
 				const bool position = f[0] == "POSITION_KEY";
 				ENSURE(f.size() == (position ? 6 : 4), "Malformed save keyframe");
 				auto &curve = curves[parse_integer<entity_id_t>(f[1])];
@@ -1130,6 +1327,18 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 			ENSURE(saved_entities.contains(entity) and not history.positions.empty() and not history.angles.empty(),
 			       "Invalid position curves for entity " << entity);
 		}
+		for (auto &action : actions) {
+			ENSURE(saved_entities.contains(action.actor) and action.at >= saved_at, "Invalid saved action actor or time");
+			action.at = rebase_time(action.at, saved_at, now);
+		}
+		for (const auto &[id, resource] : resource_states) {
+			ENSURE(saved_entities.contains(id), "Resource state references an unknown entity");
+			(void)resource;
+		}
+		for (const auto &[id, gather] : gather_states) {
+			ENSURE(saved_entities.contains(id), "Gather state references an unknown entity");
+			(void)gather;
+		}
 		std::set<entity_id_t> scheduled;
 		for (auto &completion : completions) {
 			ENSURE(scheduled.insert(completion.actor).second and production.jobs.contains(completion.actor)
@@ -1208,6 +1417,59 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 			return false;
 		}
 	}
+	auto restored_id = [&restored_entities](entity_id_t saved_id) {
+		const auto found = restored_entities.find(saved_id);
+		return found == restored_entities.end() ? std::numeric_limits<entity_id_t>::max() : found->second->get_id();
+	};
+	auto optional_target = [&restored_id](entity_id_t id) {
+		return id == 0 ? entity_id_t{0} : restored_id(id);
+	};
+	try {
+		for (const auto &[id, saved] : resource_states) {
+			const auto &entity = restored_entities.at(id);
+			auto &spot = entity->resource_spot;
+			ENSURE(spot and (not saved.dead or (spot->requires_hunting and saved.remaining > 0)), "Invalid resource component in save");
+			spot->remaining = saved.remaining;
+			spot->felled = saved.felled;
+			if (saved.dead) {
+				entity->mark_dead();
+			}
+		}
+		for (auto &[id, saved] : gather_states) {
+			const auto gather = restored_entities.at(id)->try_get_component_as<component::Gather>(component::component_t::GATHER);
+			ENSURE(gather, "Saved worker has no gather ability");
+			gather->order = saved.order;
+			gather->target_spot_id = optional_target(saved.target);
+			gather->target_resource = std::move(saved.resource);
+			gather->last_spot_pos = saved.last_spot;
+			gather->retry_count = saved.retries;
+			gather->set_cargo(std::move(saved.cargo));
+		}
+		for (auto &action : actions) {
+			const auto &entity = restored_entities.at(action.actor);
+			if (action.handler == "game.gather") {
+				const auto gather = entity->try_get_component_as<component::Gather>(component::component_t::GATHER);
+				ENSURE(gather, "Gather step requires a worker");
+				for (const auto *key : {"resource_id", "depot", "manual_depot"}) {
+					action.params.at(key) = optional_target(std::any_cast<entity_id_t>(action.params.at(key)));
+				}
+				action.params.emplace("worker_id", entity->get_id());
+				action.params.emplace("order", gather->order);
+			}
+			else {
+				action.params.emplace("entity_id", entity->get_id());
+				if (action.params.contains("retry_target")) {
+					const auto move = entity->try_get_component_as<component::Move>(component::component_t::MOVE);
+					ENSURE(move, "Movement retry requires a movable unit");
+					action.params.emplace("generation", move->generation);
+				}
+			}
+		}
+	}
+	catch (const std::exception &ex) {
+		if (error_out) { *error_out = ex.what(); }
+		return false;
+	}
 	try {
 		ProductionCheckpoint remapped;
 		remapped.next_token = production.next_token;
@@ -1274,7 +1536,11 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 	const auto map = state->get_map();
 	const auto occupancy = map ? map->get_dynamic_occupancy() : nullptr;
 	for (entity_id_t eid : existing_ids) {
-		state->get_game_entity(eid)->mark_dead();
+		const auto &entity = state->get_game_entity(eid);
+		if (const auto activity = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY)) {
+			activity->cancel_events(now);
+		}
+		entity->mark_dead();
 		state->remove_game_entity(eid);
 		if (occupancy) {
 			occupancy->remove_entity(eid);
@@ -1289,8 +1555,10 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 			continue;
 		}
 		factory->attach_entity_renderer(entity);
-		if (map) {
-			register_entity_in_dynamic_occupancy(*map, *entity, record.ne, record.se);
+		if (map and not entity->is_dead()) {
+			const auto pos = entity->try_get_component_as<component::Position>(component::component_t::POSITION);
+			const auto endpoint = pos->get_positions().get(time::TIME_MAX);
+			register_entity_in_dynamic_occupancy(*map, *entity, endpoint.ne.to_double(), endpoint.se.to_double());
 		}
 		if (auto activity = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY)) {
 			activity->init(now);
@@ -1312,10 +1580,20 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		carrier->embarked_units.push_back(passenger->get_id());
 	}
 
-	auto restored_id = [&restored_entities](entity_id_t saved_id) {
-		const auto found = restored_entities.find(saved_id);
-		return found == restored_entities.end() ? std::numeric_limits<entity_id_t>::max() : found->second->get_id();
-	};
+	for (const auto &action : actions) {
+		const auto &entity = restored_entities.at(action.actor);
+		if (action.handler == "game.gather") {
+			loop->create_event(action.handler, commander, state, action.at, action.params);
+		}
+		else {
+			loop->create_event(action.handler, entity->get_manager(), state, action.at, action.params);
+		}
+	}
+	for (const auto &entity : restored_in_order) {
+		if (not entity->is_embarked()) {
+			entity->refresh_action_animation(*state, now);
+		}
+	}
 	for (auto &[trader, route] : trade_routes) {
 		const auto &entity = restored_entities.at(trader);
 		route.home_post = restored_id(route.home_post);
@@ -1387,7 +1665,8 @@ bool GameSaveManager::save_to_file(GameSimulation &sim,
 
 bool GameSaveManager::load_from_file(GameSimulation &sim,
                                      const std::string &file_path,
-                                     std::string *error_out) {
+                                     std::string *error_out,
+                                     std::string *initial_snapshot) {
 	try {
 		std::ifstream in{file_path, std::ios::binary};
 		if (not in.is_open()) {
@@ -1398,7 +1677,16 @@ bool GameSaveManager::load_from_file(GameSimulation &sim,
 		}
 		std::ostringstream buf;
 		buf << in.rdbuf();
-		return GameSaveManager::deserialize(sim, buf.str(), error_out);
+		auto bytes = std::move(buf).str();
+		ENSURE(not initial_snapshot or bytes.starts_with(save_container::magic),
+		       "A replay initial checkpoint requires a binary .oasave file");
+		if (not GameSaveManager::deserialize(sim, bytes, error_out)) {
+			return false;
+		}
+		if (initial_snapshot) {
+			*initial_snapshot = std::move(bytes);
+		}
+		return true;
 	}
 	catch (const std::exception &ex) {
 		if (error_out) {
@@ -1410,14 +1698,15 @@ bool GameSaveManager::load_from_file(GameSimulation &sim,
 
 
 bool GameSaveManager::load_for_play(GameSimulation &sim, const std::string &file_path,
-                                    uint64_t player, std::string *error_out) {
+                                    uint64_t player, std::string *error_out,
+                                    std::string *initial_snapshot) {
 	if (not sim.set_local_player(player)) {
 		if (error_out) {
 			*error_out = "Save player must be an existing non-Gaia seat.";
 		}
 		return false;
 	}
-	return load_from_file(sim, file_path, error_out);
+	return load_from_file(sim, file_path, error_out, initial_snapshot);
 }
 
 
@@ -1498,6 +1787,8 @@ void save_format() {
 	TESTEQUALS(decode_snapshot(snapshot, false), data);
 	const auto dumped = dump_save(snapshot);
 	TESTEQUALS(dumped.contains("# [PROD]"), true);
+	TESTEQUALS(pack_save(dumped), snapshot);
+	TESTTHROWS(pack_save(meta));
 	const auto second_block_id = std::to_string(entity_rows_per_block * 2);
 	TESTEQUALS(dumped.contains("# ENTS block=1 ids=" + second_block_id + ".." + second_block_id), true);
 

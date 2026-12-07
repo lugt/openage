@@ -39,11 +39,20 @@ Run `bin/run dump-save FILE.oasave` to print the section directory and save reco
 The command also prints existing `OPENAGE_SAVE_V1` and `OPENAGE_SAVE_V2` text files.
 The binary format is specified in [Native save container](game_simulation/save_container.md).
 Live saves capture the fixed-point time of the last completed event batch.
+The simulation runs events through the requested time, including events exactly at that time, before exposing the checkpoint.
+Native saves store time in units of 1/65,536 second and restore supported pending events with their original offsets.
 They include each producer's FIFO jobs, paid costs, reserved population, active job timing and completion tokens.
 Loading remaps producers to the recreated entities and schedules completion events in saved order at the same offsets from the load point.
 Position and facing timelines restore their original keyframes, including frames after the save point and both sides of facing jumps.
 The loader requires the corresponding game setup to be initialized.
 If a removed producer still has paid jobs, wait until its pending completion processes the refunds before saving.
+
+Run `bin/run test testing::dynamic_dropoff_selection testing::replay_takeover` with converted assets to check native save time boundaries.
+The gathering and movement test compares uninterrupted and reloaded runs at every millisecond for ten simulation seconds, with additional samples immediately before, at, and after gather and movement events.
+It compares positions, facing, carried and remaining resources, and the stockpile exactly.
+The production test saves just before, at, and just after a training completion and checks that the unit appears exactly once.
+These tests cover the listed state and events.
+The live codec only captures event types listed in the [native save container](game_simulation/save_container.md).
 
 ## Render recording
 

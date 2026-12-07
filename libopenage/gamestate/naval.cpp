@@ -302,7 +302,8 @@ bool is_fishing_trap_placement_valid(const Map &map, const GameEntity &trap, con
 }
 
 /** Validate building footprint placement against nyan TerrainRequirement and occupancy grids. */
-bool is_building_terrain_valid(const Map &map, GameEntity &building, const coord::phys3 &center) {
+bool is_building_terrain_valid(const Map &map, GameEntity &building, const coord::phys3 &center,
+                               entity_id_t ignore_entity = 0) {
 	if (building.definition.ends_with(".Dock")) {
 		return is_dock_placement_valid(map, building, center);
 	}
@@ -314,8 +315,14 @@ bool is_building_terrain_valid(const Map &map, GameEntity &building, const coord
 	if (b.min_x < 0 or b.min_y < 0 or b.max_x > size[0] or b.max_y > size[1]) {
 		return false;
 	}
-	if (const auto occ = map.get_dynamic_occupancy(); occ and not occ->can_occupy(building.get_id(), b)) {
-		return false;
+	if (not building.definition.ends_with(".Farm")) {
+		if (const auto occ = map.get_dynamic_occupancy()) {
+			for (const auto blocker : occ->query(building.get_id(), b)) {
+				if (blocker != ignore_entity) {
+					return false;
+				}
+			}
+		}
 	}
 	const auto nav = map.get_navigation_service(building);
 	if (not nav) {

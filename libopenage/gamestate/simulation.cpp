@@ -21,6 +21,7 @@
 #include "gamestate/event/economy_action.h"
 #include "gamestate/event/gather.h"
 #include "gamestate/player.h"
+#include "gamestate/save_load.h"
 #include "gamestate/event/movement.h"
 #include "gamestate/event/removal.h"
 #include "gamestate/event/process_command.h"
@@ -392,6 +393,11 @@ void GameSimulation::initialize_replay(const std::string &ai_config) {
 	}
 	if (this->is_playing_replay()) {
 		ENSURE(ai_config.empty(), "Replay uses the AI profiles stored in the recording");
+		const auto &initial = this->replay->recording.initial_snapshot;
+		if (not initial.empty()) {
+			std::string error;
+			ENSURE(GameSaveManager::deserialize(*this, initial, &error), "Could not restore replay initial save: " << error);
+		}
 		const auto &players = this->game->get_state()->get_players();
 		const auto seat = players.find(this->replay->player.load());
 		ENSURE(seat != players.end() and not seat->second->is_gaia,
@@ -414,6 +420,12 @@ void GameSimulation::initialize_replay(const std::string &ai_config) {
 			this->replay->recording.ai = ai_config;
 		}
 	}
+}
+
+void GameSimulation::initialize_from_save(const std::string &path, player_id_t player) {
+	std::string error;
+	auto *initial = this->records_replay() ? &this->replay->recording.initial_snapshot : nullptr;
+	ENSURE(GameSaveManager::load_for_play(*this, path, player, &error, initial), error);
 }
 
 void GameSimulation::export_replay(const std::string &path) const {
@@ -461,14 +473,19 @@ player_id_t GameSimulation::replay_player() const {
 }
 
 bool GameSimulation::set_local_player(player_id_t player) {
-	ENSURE(this->lifecycle == SimulationLifecycle::Initialized and not this->replay,
+	ENSURE(this->lifecycle == SimulationLifecycle::Initialized and not this->is_playing_replay(),
 	       "Choose the local player before running a normal game");
 	const auto &players = this->game->get_state()->get_players();
 	const auto seat = players.find(player);
 	if (seat == players.end() or seat->second->is_gaia) {
 		return false;
 	}
-	this->local_player = player;
+	if (this->records_replay()) {
+		this->replay->player = player;
+	}
+	else {
+		this->local_player = player;
+	}
 	return true;
 }
 

@@ -108,7 +108,34 @@ Pass the same scenario and player setup used to start the original game.
 For a game that started without a scenario, omit `--scenario`.
 Use `--save-player ID` to control another seat, with player 0 as the default.
 Use replay takeover to preserve pending simulation events in memory.
-Console commands, fog overrides, and loading saves are disabled during recording and playback.
+Console commands, fog overrides, and opening another save from the in-game menu are disabled during recording and playback.
+
+#### Original Definitive Edition files
+
+```sh
+bin/run inspect-aoe2 game.aoe2spgame
+bin/run inspect-aoe2 game.aoe2record --timeline -o game-actions.json
+```
+
+The tool reports snapshot size and version for DE single-player and multiplayer saves and DE replays.
+For a supported single-chapter replay it also reports duration and action counts.
+`--timeline` extracts the original command IDs, sequence numbers, timestamps in milliseconds, and raw payloads in order.
+For verified modern DE payloads it also decodes move and stop commands, retaining original player and object IDs.
+A null object list indicates a move whose unit selection is absent from its payload.
+`--terrain` includes the terrain grid for the supported version 68 Wallace Mission 1 save.
+`--map-size WIDTH HEIGHT` extracts terrain IDs and elevations from a DE save or replay with the corresponding map dimensions and save version 62 or later.
+Add `--players` to include decoded player identities, diplomacy and resource stocks for the supported 67.x and 68.x layouts.
+Stocks are reported as stored, including fractional values.
+`--objects` adds candidate object prefixes with source IDs, type IDs, position and health, which may include sleeping or display-only objects.
+The JSON is conversion input.
+Engine playback and takeover require an imported initial world, an object-ID mapping, and matching simulation rules.
+An importer can write normalized V2 records and pass them to `bin/run pack-save records.txt -o checkpoint.oasave`.
+The records use the same schema as `dump-save`, including the supported entity, player, resource, production and action records.
+Pass the original scenario and player setup to `--load-save` when opening the resulting checkpoint.
+Add `--record-replay game.oareplay` to the load command to embed the checkpoint as the recording's initial state.
+The [AoC MGX specification](https://github.com/stefan-kolb/aoc-mgx-format) documents the older generation of recordings.
+The [aoc-mgz header reader](https://github.com/happyleavesaoc/aoc-mgz/blob/master/mgz/fast/header.py) documents player and map structures used by DE recordings.
+The [aoc-mgz DE operation reader](https://github.com/happyleavesaoc/aoc-mgz/blob/master/mgz/fast/__init__.py) documents the DE log framing.
 
 ### `test`
 

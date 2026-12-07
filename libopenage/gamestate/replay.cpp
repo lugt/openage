@@ -38,9 +38,11 @@ module;
 #include "gamestate/game.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/game_state.h"
+#include "gamestate/map.h"
 #include "gamestate/player.h"
 #include "gamestate/save_load.h"
 #include "gamestate/simulation.h"
+#include "scenario/static_occupancy_grid.h"
 #include "testing/testing.h"
 #include "time/time_loop.h"
 #include "util/fslike/directory.h"
@@ -71,6 +73,7 @@ export struct Recording {
 	std::string ai;
 	std::vector<Batch> batches;
 	std::vector<std::pair<std::string, std::string>> modpacks;
+	std::string initial_snapshot{};
 };
 
 namespace {
@@ -276,11 +279,17 @@ std::string encode(const Recording &recording) {
 			}
 		}
 	}
-	return save_container::encode({
+	std::vector<save_container::Section> sections{
 		{"RINF", std::move(info)},
 		{"CMDS", std::move(timeline), compact_timeline},
 		{"STRS", strings.encode()},
-	}, magic);
+	};
+	if (not recording.initial_snapshot.empty()) {
+		ENSURE(recording.ai.empty() and recording.initial_snapshot.starts_with(save_container::magic),
+		       "Replay initial state requires a binary save without active AI");
+		sections.push_back({"INIT", recording.initial_snapshot});
+	}
+	return save_container::encode(sections, magic);
 }
 
 Recording decode(std::istream &input) {
@@ -296,6 +305,13 @@ Recording decode(std::istream &input) {
 	}
 	for (const auto &entry : directory) {
 		if (entry.tag == "STRS") {
+			continue;
+		}
+		if (entry.tag == "INIT") {
+			ENSURE(entry.version == save_container::section_version and entry.flags == save_container::required,
+			       "Unsupported replay initial state");
+			recording.initial_snapshot = save_container::read_section(input, entry);
+			ENSURE(recording.initial_snapshot.starts_with(save_container::magic), "Invalid replay initial save");
 			continue;
 		}
 		if (entry.tag != "RINF" and entry.tag != "CMDS") {
@@ -356,6 +372,7 @@ Recording decode(std::istream &input) {
 		}
 	}
 	ENSURE(has_info and has_timeline and not recording.batches.empty(), "Replay has no complete timeline");
+	ENSURE(recording.initial_snapshot.empty() or recording.ai.empty(), "Replay initial state cannot contain active AI");
 	return recording;
 }
 
@@ -461,10 +478,12 @@ export void takeover() {
 		{"player":1,"strategy":"hd_reference","workers":0,"construction":false,"research":false,"scouting":false,"defense":false,"attacks":false,"tribute":false}
 	]})";
 	enum class Mode { Record, Play, Live };
-	auto start = [&](Mode mode, double takeover_at = -1, const std::string &profiles = {}) {
+	auto start = [&](Mode mode, double takeover_at = -1, const std::string &profiles = {},
+	                 const std::string &target = {}) {
 		auto sim = std::make_shared<GameSimulation>(
 			root, std::make_shared<cvar::CVarManager>(root), std::make_shared<time::TimeLoop>());
-		sim->configure_replay(mode == Mode::Play ? path : "", mode == Mode::Record ? path : "",
+		const auto &archive = target.empty() ? path : target;
+		sim->configure_replay(mode == Mode::Play ? archive : "", mode == Mode::Record ? archive : "",
 		                      takeover_at, 0, true, profiles);
 		sim->set_modpacks({"de2_base"});
 		sim->initialize();
@@ -472,7 +491,6 @@ export void takeover() {
 		const auto loop = sim->get_event_loop();
 		const auto factory = sim->get_entity_factory();
 		state->add_player(factory->add_player(loop, state, "", 1));
-		sim->initialize_replay("");
 		auto spawn = [&](const std::string &definition, const coord::phys3 &position) {
 			const auto entity = factory->add_game_entity(loop, state, 0, definition, false);
 			entity->try_get_component_as<component::Build>(component::component_t::BUILD)->set_progress(100);
@@ -488,6 +506,7 @@ export void takeover() {
 		});
 		TESTEQUALS(training != trainer->action_options.end(), true);
 		state->get_player(0)->add_resource("de2_base.data.util.resource.types.Food", 200);
+		sim->initialize_replay("");
 		return std::tuple{sim, trainer->get_id(), training->id, time::time_t::from_double(training->seconds)};
 	};
 
@@ -529,12 +548,46 @@ export void takeover() {
 		const auto save_path = recordings.filePath(QStringLiteral("branch.oasave")).toStdString();
 		std::string save_error;
 		TESTEQUALS(GameSaveManager::save_to_file(*snapshot, save_path, &save_error), true);
+		{
+			const auto seeded_path = recordings.filePath(QStringLiteral("seeded.oareplay")).toStdString();
+			const auto seeded_prefix = recordings.filePath(QStringLiteral("seeded-prefix.oareplay")).toStdString();
+			const auto [recording, base_actor, training_option, training_duration] = start(Mode::Record, -1, {}, seeded_path);
+			recording->initialize_from_save(save_path, 1);
+			TESTEQUALS(recording->replay_player(), player_id_t{1});
+			const auto checkpoint = recording->get_economy_handler()->checkpoint();
+			TESTEQUALS(checkpoint.jobs.size(), 1u);
+			const auto restored_actor = checkpoint.jobs.begin()->first;
+			recording->submit_player_event("game.economy_action", zero, {
+				{"actor", restored_actor}, {"option", training_option}, {"issuer", player_id_t{0}},
+			});
+			recording->get_event_loop()->create_event(std::make_shared<StopRecording>(*recording, seeded_prefix),
+			                                         recording->get_commander(), recording->get_game()->get_state(), zero);
+			recording->run();
+			recording->export_replay();
+			TESTEQUALS(replay::read(seeded_path).initial_snapshot.empty(), false);
+			TESTEQUALS(recording->get_economy_handler()->queue_snapshot(restored_actor, zero).size(), 2u);
+
+			const auto [playback, play_actor, play_option, play_duration] = start(Mode::Play, -1, {}, seeded_path);
+			playback->run();
+			const auto queue = playback->get_economy_handler()->queue_snapshot(restored_actor, zero);
+			TESTEQUALS(queue.size(), 2u);
+			TESTEQUALS(queue.front().progress > 0.0, true);
+		}
 		const auto [loaded, loaded_actor, loaded_option, loaded_duration] = start(Mode::Live);
 		TESTEQUALS(GameSaveManager::load_for_play(*loaded, save_path, 999, &save_error), false);
 		TESTEQUALS(GameSaveManager::load_for_play(*loaded, save_path, 1, &save_error), true);
 		TESTEQUALS(loaded->is_playing_replay(), false);
 		TESTEQUALS(loaded->replay_player(), player_id_t{1});
+		const auto source_state = snapshot->get_game()->get_state();
 		const auto loaded_state = loaded->get_game()->get_state();
+		// The debug map has no navigation service unless the fixture supplies one.
+		for (const auto &state : {source_state, loaded_state}) {
+			const auto &map = state->get_map();
+			const auto &size = map->get_size();
+			const auto occupancy = std::make_shared<scenario::StaticOccupancyGrid>(
+				0, 0, static_cast<int>(size[0]), static_cast<int>(size[1]));
+			map->set_navigation_service(std::make_shared<scenario::TerrainNavigationGrid>(occupancy, nullptr), {});
+		}
 		const auto loaded_loop = loaded->get_event_loop();
 		const auto loaded_economy = loaded->get_economy_handler();
 		const auto saved_jobs = snapshot->get_economy_handler()->queue_snapshot(snapshot_actor, time::time_t{1});
@@ -551,6 +604,32 @@ export void takeover() {
 		loaded_loop->reach_time(remaining, loaded_state);
 		TESTEQUALS(loaded_economy->queue_snapshot(restored_actor, remaining).empty(), true);
 		TESTEQUALS(loaded_state->get_player(0)->is_eliminated(), false);
+
+		// Save on both sides of the completion boundary, including exactly at it.
+		const auto source_loop = snapshot->get_event_loop();
+		const auto quantum = time::time_t::from_raw_value(1);
+		const auto millisecond = time::time_t{1} / 1000;
+		const auto incomplete_count = source_state->get_game_entities().size();
+		for (const auto offset : {-millisecond, -quantum, zero, quantum, millisecond}) {
+			const auto cut = snapshot_duration + offset;
+			source_loop->reach_time(cut, source_state);
+			const auto expected_count = incomplete_count + (offset >= zero ? 1 : 0);
+			TESTEQUALS(source_state->get_game_entities().size(), expected_count);
+			TESTEQUALS(GameSaveManager::save_to_file(*snapshot, save_path, &save_error), true);
+			const auto load_at = loaded_loop->checkpoint_time();
+			TESTEQUALS(GameSaveManager::load_for_play(*loaded, save_path, 1, &save_error), true);
+			TESTEQUALS(loaded_state->get_game_entities().size(), expected_count);
+			if (offset < zero) {
+				const auto due = load_at - offset;
+				loaded_loop->reach_time(due - quantum, loaded_state);
+				TESTEQUALS(loaded_state->get_game_entities().size(), incomplete_count);
+				loaded_loop->reach_time(due, loaded_state);
+				TESTEQUALS(loaded_state->get_game_entities().size(), incomplete_count + 1);
+			}
+			loaded_loop->reach_time(load_at + millisecond + quantum, loaded_state);
+			TESTEQUALS(loaded_state->get_game_entities().size(), incomplete_count + 1);
+			TESTEQUALS(loaded_economy->checkpoint().jobs.empty(), true);
+		}
 
 		loaded_state->add_player(loaded->get_entity_factory()->add_player(loaded_loop, loaded_state, "", 2));
 		TESTEQUALS(GameSaveManager::load_for_play(*loaded, save_path, 1, &save_error), false);

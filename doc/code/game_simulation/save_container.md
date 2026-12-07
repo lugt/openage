@@ -50,6 +50,7 @@ The save list uses the directory to read only `META`.
 | `CURV` | Fixed-point position and facing keyframes in curve order |
 | `ECON` | Market prices, tribute ledger and trade routes |
 | `PROD` | Production and research queues, paid costs and scheduled completions |
+| `ACTN` | Optional resource and gather state plus scheduled gather and movement events |
 
 Each section contains records up to the end of its payload.
 A record or field starts with a u16 ID, u16 flags and u32 payload length.
@@ -65,6 +66,9 @@ Version 2 of `VISI` stores the explored field as a row-major bitmap with one bit
 Version 1 stores each tile as the ASCII digit `0` or `1`.
 The section version determines how the reader decodes each payload.
 The order of repeated production records preserves queue and completion order.
+The optional `ACTN` section uses the shared string table and preserves carried resources, depletion, gather phases, movement waypoints, arrivals and path retries.
+Older saves still load and can animate the remaining position curves.
+Gather orders are recoverable only when the save contains their state and scheduled steps.
 
 ### Entity blocks
 

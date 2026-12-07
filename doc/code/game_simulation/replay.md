@@ -46,6 +46,11 @@ The replay uses the [native save container layout](save_container.md) with the d
 | `RINF` | Scenario FQON, player setup FQON, original AI JSON, ordered modpack ID and version pairs |
 | `CMDS` | Event batches in strictly increasing simulation time |
 | `STRS` | Command names, parameter names and string values for `CMDS` version 2 |
+| `INIT` | Binary OASAVE checkpoint used instead of the scenario's initial entity state, required when present |
+
+The checkpoint is restored through the native save loader before the first replay batch, using the original scenario and modpacks for terrain and player setup.
+Recordings that start from a binary save use replay time zero at the checkpoint and preserve the exact input save bytes so entity-ID reconstruction is repeatable.
+These recordings require a checkpoint without active AI.
 
 Strings have a u32 byte length followed by their UTF-8 bytes.
 The modpack list starts with a u32 count.

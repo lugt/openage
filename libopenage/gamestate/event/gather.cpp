@@ -30,8 +30,6 @@ import openage.gamestate.naval;
 namespace openage::gamestate::event {
 namespace {
 
-enum class Phase { Start, Seek, Harvest, Collect, Return, Deposit };
-
 const nyan::fqon_t ATTR_HEALTH_FQON = "de2_base.data.util.attribute.types.Health";
 const nyan::fqon_t RES_WOOD_FQON = "de2_base.data.util.resource.types.Wood";
 const nyan::fqon_t RES_FOOD_FQON = "de2_base.data.util.resource.types.Food";
@@ -373,6 +371,23 @@ void GatherHandler::invoke(openage::event::EventLoop &loop,
 		if (spec) {
 			gather->target_resource = spot->resource_spot->resource;
 			gather->last_spot_pos = position(*spot, time);
+		}
+		if (not manual_delivery and spot and spot->resource_spot
+		    and spot->resource_spot->gatherer_limit == 1) {
+			for (const auto &[other_id, other] : game->get_game_entities()) {
+				if (other_id == worker_id or not other or other->is_dead()) {
+					continue;
+				}
+				auto other_gather = other->try_get_component_as<component::Gather>(
+					component::component_t::GATHER);
+				if (other_gather and other_gather->target_spot_id == spot_id) {
+					other_gather->cancel_order();
+					system::Move::halt(other, game, time);
+					if (other->has_component(component::component_t::IDLE)) {
+						system::Idle::idle(other, time);
+					}
+				}
+			}
 		}
 		gather->retry_count = 0;
 		const bool matching_cargo = spec and cargo.resource == spot->resource_spot->resource and cargo.container == spec->container
