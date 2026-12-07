@@ -83,6 +83,7 @@ perf.data*
 
 # copyrighted assets
 /assets/converted/
+/assets/converted-old/
 /assets/terrain/
 /assets/engine/
 /assets/test/textures/
@@ -94,6 +95,7 @@ perf.data*
 
 # runtime logs (per-call launch + verify)
 /logs/
+/error_file.txt
 
 # WW Mission 1 launch logs that get redirected at the repo root by
 # run_ww_mission1.sh before /logs/ existed:
@@ -115,6 +117,8 @@ perf.data*
 /core.*
 
 # Generated runtime artefacts that should never be committed
+/cfg/saves/
+/gamerecords/
 /openage_dat_*.dat*
 /openage_dat_*.bin
 /memprobe.out
@@ -124,7 +128,6 @@ perf.data*
 /run-test.sh
 
 # Local notes (not for upstream)
+/.claude/plans/
 /build-on-jason-pc.md
-
-/gamerecords
-/assets/converted-old
+/macos-version-files.txt

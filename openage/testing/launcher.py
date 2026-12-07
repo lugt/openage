@@ -40,6 +40,93 @@ def dump_save_outside_build() -> None:
     assert_value(result.stdout, sample)
 
 
+def original_aoe2_archive() -> None:
+    """Verify original save framing and replay action order with small binary fixtures."""
+    import zlib
+    from struct import pack
+
+    from ..scenario.aoe2_archive import inspect_archive
+    from ..scenario.de2_save_map import read_de2_players
+
+    snapshot = b"VER 9.4\0" + pack("<fI", -1, 68 << 16)
+    encoder = zlib.compressobj(wbits=-15)
+    compressed = encoder.compress(snapshot) + encoder.flush()
+    for suffix, kind in ((".aoe2spgame", "single_player"), (".aoe2mpgame", "multiplayer")):
+        result = inspect_archive(compressed, suffix)
+        assert_value(result["kind"], kind)
+        assert_value(result["save_version"], 68.0)
+        assert_value(
+            result["snapshot"],
+            {
+                "offset": 0,
+                "compressed_bytes": len(compressed),
+                "decoded_bytes": len(snapshot),
+            },
+        )
+        with assert_raises(ValueError):
+            inspect_archive(compressed + b"x", suffix)
+        with assert_raises(ValueError):
+            inspect_archive(compressed[:-1], suffix)
+
+    replay = pack("<II", 8 + len(compressed), 0) + compressed
+    replay += pack("<8I", 5, 500, 1, 1, 1, 0, 0, 0)
+    replay += pack("<II", 2, 17)
+    move = pack("<BBH4xffh6xI", 3, 2, 24, 12.5, 19.75, 1, 4242)
+    move_without_ids = pack("<BBH4xffh6x", 3, 2, 20, 14.5, 21.75, -1)
+    stop = pack("<BBHII", 1, 2, 8, 1, 4242)
+    for seq, action in enumerate((move, move_without_ids, stop, b"\xfe\x00"), 7):
+        replay += pack("<II", 1, len(action)) + action + pack("<I", seq)
+    result = inspect_archive(replay, ".aoe2record", timeline=True)
+    replay_result = result["replay"]
+    assert isinstance(replay_result, dict)
+    assert_value(replay_result["duration_ms"], 17)
+    actions = replay_result["actions"]
+    assert_value(
+        [(a["time_ms"], a["id"], a["sequence"]) for a in actions],
+        [(17, 3, 7), (17, 3, 8), (17, 1, 9), (17, 254, 10)],
+    )
+    assert_value(
+        actions[0]["decoded"],
+        {
+            "command": "move",
+            "player_id": 2,
+            "x": 12.5,
+            "y": 19.75,
+            "object_ids": (4242,),
+        },
+    )
+    assert_value(
+        actions[1]["decoded"], {"command": "move", "player_id": 2, "x": 14.5, "y": 21.75, "object_ids": None}
+    )
+    assert_value(actions[2]["decoded"], {"command": "stop", "player_id": 2, "object_ids": (4242,)})
+    assert_value(actions[3]["payload_hex"], "00")
+    assert_value("decoded" in actions[3], False)
+    with assert_raises(ValueError):
+        inspect_archive(replay[:-1], ".aoe2record")
+
+    dimensions_offset = 64
+    player_data_offset = 128
+    player_data = bytearray(player_data_offset)
+    player_data[dimensions_offset - 35 - 4 * 2] = 2
+    for seat, (name, relations, food) in enumerate(((b"Gaia", (1, 4), 0.0), (b"Player", (0, 1), 123.5))):
+        player_data += pack("<Bxxx2i5xH", 2, *relations, len(name) + 1)
+        player_data += name + b"\x00\x00" + pack("<Ix4f", 4, food, 15, 20, 25)
+        player_data += b"\x00" * 16
+        player_data += b"\x0b\x00\x00\x00\x00\x00\x02\x00\x00"
+        player_data += pack("<BBHHIfIIBff", 70, seat, 83, 0, 0xFFFFFFFF, 25.0, 0, seat + 5, 2, 9.5, 8.25)
+        player_data += b"\xff" * 8 + b"\x01" + b"\x00" * 16 + b"\x0b"
+    players = read_de2_players(
+        bytes(player_data), dimensions_offset, player_data_offset, include_objects=True
+    )
+    assert_value(players[1]["name"], "Player")
+    assert_value(players[1]["diplomacy"], [0, 1])
+    assert_value(players[1]["resources"], {"food": 123.5, "wood": 15.0, "stone": 20.0, "gold": 25.0})
+    units = players[1]["object_candidates"]
+    assert_value(len(units), 1)
+    assert_value((units[0]["object_id"], units[0]["genie_id"], units[0]["hp"]), (6, 83, 25.0))
+    assert_value((units[0]["x"], units[0]["y"]), (9.5, 8.25))
+
+
 def standard_game_maps() -> None:
     """Check seeded repeatability, balanced starts and Mission Pack round-tripping."""
     from ..scenario import random_map

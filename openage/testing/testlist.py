@@ -30,6 +30,7 @@ def tests_py():
     yield "openage.testing.launcher.converted_campaign_selectable_definitions"
     yield "openage.testing.launcher.launch_contracts"
     yield "openage.testing.launcher.dump_save_outside_build"
+    yield "openage.testing.launcher.original_aoe2_archive"
     yield "openage.testing.launcher.parallel_golden_contracts"
     yield "openage.testing.terrain.cached_conversion"
     yield "openage.convert.processor.conversion.de2.tests.media_requests"
@@ -207,6 +208,16 @@ def tests_cpp():
     yield (
         "openage::testing::adjacent_resource_gather_slots",
         "adjacent touching resources without gaps and simultaneous multi-villager gathering",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage::testing::dense_building_placement_and_corridor_astar",
+        "dense edge-to-edge houses and farms, 1-tile corridor A* pathfinding, and farm gather eviction",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage::testing::building_placement_and_corridor_edge_cases",
+        "flush buildings, map borders, diagonal pinch, S-maze reopen, and farm walkability",
         lambda env: env["has_assets"],
     )
     yield (

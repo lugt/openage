@@ -114,6 +114,33 @@ def _dump_save_entry(args, error) -> int:
     return 0
 
 
+def _pack_save_entry(args: argparse.Namespace, error) -> int:
+    """Build a binary save from a converter's normalized records."""
+    from .cppinterface.exctranslate import CPPException
+    from .cppinterface.setup import setup
+
+    try:
+        from .gamestate.save_dump import pack_save  # ty: ignore[unresolved-import]
+    except ImportError:
+        error("Rebuild openage to enable normalized save import.")
+        return 1
+
+    setup(args)
+    try:
+        snapshot = pack_save(args.records.read_bytes())
+        output = args.output.open("xb")
+        try:
+            with output:
+                output.write(snapshot)
+        except OSError:
+            args.output.unlink(missing_ok=True)
+            raise
+    except (CPPException, OSError) as exc:
+        error(str(exc))
+        return 1
+    return 0
+
+
 def main(argv=None):
     """Top-level argparsing; invokes subparser for all submodules."""
     cli = argparse.ArgumentParser("openage", description=("free age of empires II engine clone"))
@@ -198,6 +225,25 @@ def main(argv=None):
     save_cli.add_argument("save", type=Path, help="Openage .oasave file to inspect.")
     save_cli.add_argument("-o", "--output", type=Path, help="Write text to this file instead of stdout.")
     save_cli.set_defaults(entrypoint=_dump_save_entry)
+
+    pack_cli = subparsers.add_parser(
+        "pack-save",
+        parents=[global_cli],
+        help="Build a native save from normalized V2 records.",
+    )
+    pack_cli.add_argument("records", type=Path, help="Normalized V2 records in dump-save text format.")
+    pack_cli.add_argument("-o", "--output", type=Path, required=True, help="New .oasave file.")
+    pack_cli.set_defaults(entrypoint=_pack_save_entry)
+
+    from .scenario.aoe2_archive import init_subparser
+
+    init_subparser(
+        subparsers.add_parser(
+            "inspect-aoe2",
+            parents=[global_cli],
+            help="Inspect original Definitive Edition saves and replays.",
+        )
+    )
 
     # Sprint A / Task 2: validate-nyan subcommand.
     validate_nyan = subparsers.add_parser(
