@@ -16,3 +16,5 @@ add_py_modules(
 	wallace_golden.py
 	benchmark.py
 )
+
+add_subdirectory(parity)

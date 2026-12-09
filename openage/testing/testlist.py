@@ -37,6 +37,15 @@ def tests_py():
     yield "openage.testing.terrain.catalog_conversion"
     yield "openage.testing.snapshot.headless_regression"
     yield (
+        "openage.testing.parity.tests.comparator_unit",
+        "differential parity comparator, observability gaps, and AoE2Control adapter unit tests",
+    )
+    yield (
+        "openage.testing.parity.tests.villager_parity_acceptance",
+        "live GameSimulation parity acceptance: build, blocked build, gather wood x2, save/reload, RL env",
+        lambda env: env["has_assets"],
+    )
+    yield (
         "openage.testing.wallace_golden.mission1_golden",
         "tick-driven golden regression suite for William Wallace Mission 1",
         lambda env: env["has_assets"],
