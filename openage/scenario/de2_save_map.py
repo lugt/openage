@@ -17,6 +17,7 @@ TILE_SIZE = 10
 PLAYER_END = re.compile(rb"\xff{8}.\x00{16}\x0b", re.DOTALL)
 OBJECT_LIST = re.compile(rb"\x0b\x00.\x00\x00\x00\x02\x00\x00", re.DOTALL)
 OBJECT_PREFIX = struct.Struct("<BxH6xf4xIBff")
+CIVILIZATION_TOKEN = re.compile(rb"GAIA|[A-Z][A-Z0-9_-]*-CIV")
 
 
 def _object_candidates(data: bytes, seat: int, start: int, end: int) -> list[dict]:
@@ -162,8 +163,9 @@ def read_de2_players(
                 "diplomacy": diplomacy,
                 "resources": dict(zip(("food", "wood", "stone", "gold"), stocks, strict=True)),
             }
+            resource_end = resources_at + resource_count * 8
+            player["civilization_token"] = _civilization_token(data, resource_end)
             if seat + 1 < count or include_objects:
-                resource_end = resources_at + resource_count * 8
                 end = PLAYER_END.search(data, resource_end)
                 if end is None:
                     raise ValueError(f"Missing original player block boundary after seat {seat}")
@@ -174,6 +176,23 @@ def read_de2_players(
     except (IndexError, struct.error) as exc:
         raise ValueError("Truncated original player data") from exc
     return players
+
+
+def _civilization_token(data: bytes, offset: int) -> str | None:
+    """Find the tagged DAT civilization name after the variable player coordinates."""
+    if offset + 13 > len(data) or data[offset] != 11:
+        return None
+    (coordinate_count,) = unpack_from("<i", data, offset + 9)
+    if not -1 <= coordinate_count <= 1024:
+        return None
+    start = offset + 18 + max(coordinate_count, 0) * 8
+    if data[start : start + 2] != b"\x60\x0a" or start + 4 > len(data):
+        return None
+    (size,) = unpack_from("<H", data, start + 2)
+    token = data[start + 4 : start + 4 + size]
+    if len(token) == size and CIVILIZATION_TOKEN.fullmatch(token):
+        return token.decode("ascii")
+    return None
 
 
 def main() -> None:

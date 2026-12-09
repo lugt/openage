@@ -5,6 +5,7 @@
 add_py_modules(
 	__init__.py
 	aoe2_archive.py
+	de2_binding.py
 	de2_save_map.py
 	NOINSTALL dumps.py
 	NOINSTALL de2_campaign.py

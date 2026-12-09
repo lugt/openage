@@ -165,14 +165,7 @@ def get_civ_lookups(game_version: GameVersion) -> dict[int, tuple[str, str]]:
         return ror_internal.CIV_GROUP_LOOKUPS
 
     if game_edition.game_id == "AOE2DE":
-        civ_lookup_dict = {}
-        civ_lookup_dict.update(aoc_internal.CIV_GROUP_LOOKUPS)
-        civ_lookup_dict.update(fgt_internal.CIV_GROUP_LOOKUPS)
-        civ_lookup_dict.update(ak_internal.CIV_GROUP_LOOKUPS)
-        civ_lookup_dict.update(raj_internal.CIV_GROUP_LOOKUPS)
-        civ_lookup_dict.update(de2_internal.CIV_GROUP_LOOKUPS)
-
-        return GeneratedNames(civ_lookup_dict, prefix="Civ", snake="civ")
+        return GeneratedNames(get_de2_civ_names(), prefix="Civ", snake="civ")
 
     if game_edition.game_id == "SWGB":
         return swgb_internal.CIV_GROUP_LOOKUPS
@@ -258,6 +251,25 @@ class GeneratedNames(dict):
         return generated
 
 
+def get_de2_civ_names() -> dict[int, tuple[str, str]]:
+    """Return the static civilization names shared by DE2 conversion and import."""
+    result = {}
+    for module in (aoc_internal, fgt_internal, ak_internal, raj_internal, de2_internal):
+        result.update(module.CIV_GROUP_LOOKUPS)
+    return result
+
+
+def get_de2_entity_names() -> dict:
+    """Return the static names shared by DE2 conversion and import."""
+    result = {}
+    for module in (aoc_internal, fgt_internal, ak_internal, raj_internal, de2_internal):
+        result.update(module.UNIT_LINE_LOOKUPS)
+        result.update(module.BUILDING_LINE_LOOKUPS)
+        result.update(module.AMBIENT_GROUP_LOOKUPS)
+        result.update(module.VARIANT_GROUP_LOOKUPS)
+    return result
+
+
 @cache
 def get_entity_lookups(
     game_version: GameVersion,
@@ -308,32 +320,7 @@ def get_entity_lookups(
         return _FallbackLookupDict(entity_lookup_dict, _fallback_entity)
 
     if game_edition.game_id == "AOE2DE":
-        entity_lookup_dict.update(aoc_internal.UNIT_LINE_LOOKUPS)
-        entity_lookup_dict.update(aoc_internal.BUILDING_LINE_LOOKUPS)
-        entity_lookup_dict.update(aoc_internal.AMBIENT_GROUP_LOOKUPS)
-        entity_lookup_dict.update(aoc_internal.VARIANT_GROUP_LOOKUPS)
-
-        entity_lookup_dict.update(fgt_internal.UNIT_LINE_LOOKUPS)
-        entity_lookup_dict.update(fgt_internal.BUILDING_LINE_LOOKUPS)
-        entity_lookup_dict.update(fgt_internal.AMBIENT_GROUP_LOOKUPS)
-        entity_lookup_dict.update(fgt_internal.VARIANT_GROUP_LOOKUPS)
-
-        entity_lookup_dict.update(ak_internal.UNIT_LINE_LOOKUPS)
-        entity_lookup_dict.update(ak_internal.BUILDING_LINE_LOOKUPS)
-        entity_lookup_dict.update(ak_internal.AMBIENT_GROUP_LOOKUPS)
-        entity_lookup_dict.update(ak_internal.VARIANT_GROUP_LOOKUPS)
-
-        entity_lookup_dict.update(raj_internal.UNIT_LINE_LOOKUPS)
-        entity_lookup_dict.update(raj_internal.BUILDING_LINE_LOOKUPS)
-        entity_lookup_dict.update(raj_internal.AMBIENT_GROUP_LOOKUPS)
-        entity_lookup_dict.update(raj_internal.VARIANT_GROUP_LOOKUPS)
-
-        entity_lookup_dict.update(de2_internal.UNIT_LINE_LOOKUPS)
-        entity_lookup_dict.update(de2_internal.BUILDING_LINE_LOOKUPS)
-        entity_lookup_dict.update(de2_internal.AMBIENT_GROUP_LOOKUPS)
-        entity_lookup_dict.update(de2_internal.VARIANT_GROUP_LOOKUPS)
-
-        return _FallbackLookupDict(entity_lookup_dict, _fallback_entity)
+        return _FallbackLookupDict(get_de2_entity_names(), _fallback_entity)
 
     if game_edition.game_id == "SWGB":
         entity_lookup_dict.update(swgb_internal.UNIT_LINE_LOOKUPS)

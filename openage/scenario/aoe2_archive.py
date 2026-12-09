@@ -2,6 +2,7 @@
 
 """Inspect Definitive Edition saves and recorded-game command streams."""
 
+import gzip
 import json
 import sys
 import zlib
@@ -77,8 +78,8 @@ class _ReplayBody:
 
 
 def _decode_command(action_id: int, payload: bytes) -> dict[str, object] | None:
-    """Decode the recognized modern DE move and stop payloads."""
-    if action_id not in (1, 3) or len(payload) < 7:
+    """Decode length-checked modern DE replay inputs."""
+    if len(payload) < 7:
         return None
     player, size = unpack_from("<BH", payload)
     if size != len(payload) - 3:
@@ -88,18 +89,68 @@ def _decode_command(action_id: int, payload: bytes) -> dict[str, object] | None:
         if len(payload) != 7 + 4 * count:
             return None
         return {"command": "stop", "player_id": player, "object_ids": unpack_from(f"<{count}I", payload, 7)}
-    if len(payload) < 23:
+    if action_id in (0, 3) and len(payload) >= 23:
+        target, x, y, count = unpack_from("<Iffh", payload, 3)
+        if count == -1 and len(payload) == 23 and isfinite(x) and isfinite(y):
+            result = {"object_ids": None}
+        else:
+            result = _selection(payload, 23, count, x=x, y=y)
+        if result is not None:
+            result.update(command="order" if action_id == 0 else "move", player_id=player, x=x, y=y)
+            if action_id == 0:
+                result["target_id"] = None if target == 0xFFFFFFFF else target
+            return result
+    if action_id == 101 and len(payload) >= 16:
+        actor, count, technology = unpack_from("<IhH", payload, 3)
+        return _selection(
+            payload,
+            16,
+            count,
+            command="research",
+            player_id=player,
+            producer_id=actor,
+            genie_technology_id=technology,
+        )
+    if action_id == 102 and len(payload) >= 31:
+        count, x, y, building = unpack_from("<h2xffI", payload, 3)
+        return _selection(payload, 31, count, command="build", player_id=player, x=x, y=y, genie_id=building)
+    if action_id == 120 and len(payload) >= 24:
+        count, x, y, target, target_type = unpack_from("<h2xffii", payload, 3)
+        return _selection(
+            payload,
+            24,
+            count,
+            command="gather_point",
+            player_id=player,
+            x=x,
+            y=y,
+            target_id=None if target == -1 else target,
+            genie_target_id=None if target_type == -1 else target_type,
+        )
+    if action_id == 129 and len(payload) >= 19:
+        count, producer, unit, amount = unpack_from("<h4xhhh", payload, 3)
+        if unit >= 0 and amount > 0:
+            return _selection(
+                payload,
+                19,
+                count,
+                command="queue",
+                player_id=player,
+                genie_producer_id=producer,
+                genie_id=unit,
+                amount=amount,
+            )
+    return None
+
+
+def _selection(payload: bytes, offset: int, count: int, **fields: object) -> dict[str, object] | None:
+    if count < 0 or len(payload) != offset + 4 * count:
         return None
-    x, y, count = unpack_from("<ffh", payload, 7)
-    if count < -1 or len(payload) != 23 + 4 * max(count, 0) or not (isfinite(x) and isfinite(y)):
+    if not all(
+        isfinite(value) for key, value in fields.items() if key in ("x", "y") and isinstance(value, float)
+    ):
         return None
-    return {
-        "command": "move",
-        "player_id": player,
-        "x": x,
-        "y": y,
-        "object_ids": unpack_from(f"<{count}I", payload, 23) if count >= 0 else None,
-    }
+    return {**fields, "object_ids": unpack_from(f"<{count}I", payload, offset)}
 
 
 def _read_replay(source: bytes, offset: int, version: float, timeline: bool) -> dict[str, object]:
@@ -176,6 +227,9 @@ def inspect_archive(
     map_size: tuple[int, int] | None = None,
     players: bool = False,
     objects: bool = False,
+    scenario_manifest: dict | None = None,
+    civilization_catalog: list[dict] | None = None,
+    snapshot_range: tuple[int, int] | None = None,
 ) -> dict[str, object]:
     """Read a DE file envelope and extract the supported import data."""
     if suffix in SAVE_EXTENSIONS:
@@ -200,14 +254,32 @@ def inspect_archive(
 
     snapshot = _inflate(compressed)
     version = _save_version(snapshot)
+    from .de2_binding import bind_world, scenario_reference, trigger_evidence
+
+    reference = scenario_reference(snapshot) if 67 <= version < 69 else None
+    if scenario_manifest is not None:
+        grid = scenario_manifest["ScenarioDefinition"]["MapDefinition"]
+        manifest_size = (grid["width"], grid["height"])
+        if map_size is not None and map_size != manifest_size:
+            raise ValueError("Map size does not match the converted scenario")
+        map_size = manifest_size
+        players = True
     result: dict[str, object] = {
         "kind": kind,
         "file_bytes": len(source),
         "save_version": version,
         "snapshot": {"offset": offset, "compressed_bytes": len(compressed), "decoded_bytes": len(snapshot)},
     }
-    if kind == "replay":
-        result["replay"] = _read_replay(source, end, version, timeline)
+    if reference is not None:
+        result["scenario_reference"] = reference
+    if snapshot_range is not None:
+        offset, size = snapshot_range
+        if not 0 <= offset <= len(snapshot) - size or not 1 <= size <= 4096:
+            raise ValueError("Snapshot range is outside decoded data or exceeds 4096 bytes")
+        result["snapshot_range"] = {"offset": offset, "hex": snapshot[offset : offset + size].hex()}
+    replay = _read_replay(source, end, version, timeline) if kind == "replay" else None
+    if replay is not None:
+        result["replay"] = replay
     if (players or objects) and (map_size is None or not 67 <= version < 69):
         raise ValueError(
             "Player extraction requires --map-size and a supported DE save version between 67 and 69"
@@ -220,12 +292,24 @@ def inspect_archive(
         tiles = read_de2_tiles(snapshot, *map_size)
         result["terrain"] = tiles
         if players or objects:
-            result["players"] = read_de2_players(
+            player_rows = read_de2_players(
                 snapshot,
                 tiles["dimensions_offset"],
                 tiles["player_data_offset"],
                 include_objects=objects,
             )
+            result["players"] = player_rows
+            actions = replay.get("actions") if replay is not None else None
+            result["bindings"] = bind_world(
+                player_rows,
+                reference,
+                scenario_manifest,
+                civilization_catalog,
+                actions if isinstance(actions, list) else (),
+            )
+            if scenario_manifest is not None and reference is not None:
+                triggers = scenario_manifest["ScenarioDefinition"]["original_scenario"].get("triggers", [])
+                result["trigger_evidence"] = trigger_evidence(snapshot, reference["offset"], triggers)
     elif terrain:
         from .de2_save_map import read_wallace_tiles
 
@@ -235,6 +319,10 @@ def inspect_archive(
 
 def _entrypoint(args: Namespace, error: Callable[[str], None]) -> int:
     try:
+        catalog = None
+        if args.civilization_catalog:
+            with gzip.open(args.civilization_catalog, "rt", encoding="utf-8") as source:
+                catalog = json.load(source)
         result = inspect_archive(
             args.archive.read_bytes(),
             args.archive.suffix.lower(),
@@ -243,6 +331,11 @@ def _entrypoint(args: Namespace, error: Callable[[str], None]) -> int:
             map_size=(args.map_size[0], args.map_size[1]) if args.map_size else None,
             players=args.players,
             objects=args.objects,
+            scenario_manifest=json.loads(args.bind_scenario.read_text(encoding="utf-8"))
+            if args.bind_scenario
+            else None,
+            civilization_catalog=catalog,
+            snapshot_range=tuple(args.snapshot_range) if args.snapshot_range else None,
         )
         output = json.dumps(result, indent=2) + "\n"
         if args.output is None:
@@ -253,7 +346,7 @@ def _entrypoint(args: Namespace, error: Callable[[str], None]) -> int:
             ):
                 raise ValueError("The JSON output must differ from the original file")
             args.output.write_text(output, encoding="utf-8")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         error(str(exc))
     return 0
 
@@ -281,6 +374,19 @@ def init_subparser(parser: ArgumentParser) -> None:
         "--objects",
         action="store_true",
         help="Include players and candidate object prefixes from their snapshot data.",
+    )
+    parser.add_argument(
+        "--bind-scenario", type=Path, help="Bind seats and objects using a converted scenario.json."
+    )
+    parser.add_argument(
+        "--civilization-catalog", type=Path, help="Resolve DAT tokens using civilization_metadata.json.gz."
+    )
+    parser.add_argument(
+        "--snapshot-range",
+        nargs=2,
+        type=int,
+        metavar=("OFFSET", "SIZE"),
+        help="Read up to 4096 decoded snapshot bytes as hex.",
     )
     parser.add_argument("-o", "--output", type=Path, help="Write JSON to this file instead of stdout.")
     parser.set_defaults(entrypoint=_entrypoint)

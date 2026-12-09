@@ -43,9 +43,12 @@ def dump_save_outside_build() -> None:
 def original_aoe2_archive() -> None:
     """Verify original save framing and replay action order with small binary fixtures."""
     import zlib
+    from argparse import ArgumentParser
     from struct import pack
 
+    from ..main.main import init_subparser
     from ..scenario.aoe2_archive import inspect_archive
+    from ..scenario.de2_binding import bind_world, scenario_reference, trigger_evidence
     from ..scenario.de2_save_map import read_de2_players
 
     snapshot = b"VER 9.4\0" + pack("<fI", -1, 68 << 16)
@@ -55,6 +58,15 @@ def original_aoe2_archive() -> None:
         result = inspect_archive(compressed, suffix)
         assert_value(result["kind"], kind)
         assert_value(result["save_version"], 68.0)
+        assert_value(
+            inspect_archive(compressed, suffix, snapshot_range=(0, 8))["snapshot_range"],
+            {
+                "offset": 0,
+                "hex": snapshot[:8].hex(),
+            },
+        )
+        with assert_raises(ValueError):
+            inspect_archive(compressed, suffix, snapshot_range=(len(snapshot), 1))
         assert_value(
             result["snapshot"],
             {
@@ -68,13 +80,26 @@ def original_aoe2_archive() -> None:
         with assert_raises(ValueError):
             inspect_archive(compressed[:-1], suffix)
 
+    parser = ArgumentParser()
+    init_subparser(parser)
+    with TemporaryDirectory(prefix="openage-original-save-") as directory:
+        original = Path(directory) / "original save.AOE2SPGAME"
+        original.write_bytes(compressed)
+        args = parser.parse_args(["--load-save", str(original)])
+        errors: list[str] = []
+        args.entrypoint(args, errors.append)
+        assert_value(len(errors), 1)
+        assert_value("Detected Definitive Edition save 68.0" in errors[0], True)
+
     replay = pack("<II", 8 + len(compressed), 0) + compressed
     replay += pack("<8I", 5, 500, 1, 1, 1, 0, 0, 0)
     replay += pack("<II", 2, 17)
     move = pack("<BBH4xffh6xI", 3, 2, 24, 12.5, 19.75, 1, 4242)
     move_without_ids = pack("<BBH4xffh6x", 3, 2, 20, 14.5, 21.75, -1)
     stop = pack("<BBHII", 1, 2, 8, 1, 4242)
-    for seq, action in enumerate((move, move_without_ids, stop, b"\xfe\x00"), 7):
+    build = pack("<BBHh2xffI12xI", 102, 2, 32, 1, 8.5, 9.5, 109, 4242)
+    queue = pack("<BBHh4xhhh4xI", 129, 2, 20, 1, 109, 83, 2, 7773)
+    for seq, action in enumerate((move, move_without_ids, stop, b"\xfe\x00", build, queue), 7):
         replay += pack("<II", 1, len(action)) + action + pack("<I", seq)
     result = inspect_archive(replay, ".aoe2record", timeline=True)
     replay_result = result["replay"]
@@ -83,7 +108,7 @@ def original_aoe2_archive() -> None:
     actions = replay_result["actions"]
     assert_value(
         [(a["time_ms"], a["id"], a["sequence"]) for a in actions],
-        [(17, 3, 7), (17, 3, 8), (17, 1, 9), (17, 254, 10)],
+        [(17, 3, 7), (17, 3, 8), (17, 1, 9), (17, 254, 10), (17, 102, 11), (17, 129, 12)],
     )
     assert_value(
         actions[0]["decoded"],
@@ -101,6 +126,28 @@ def original_aoe2_archive() -> None:
     assert_value(actions[2]["decoded"], {"command": "stop", "player_id": 2, "object_ids": (4242,)})
     assert_value(actions[3]["payload_hex"], "00")
     assert_value("decoded" in actions[3], False)
+    assert_value(
+        actions[4]["decoded"],
+        {
+            "command": "build",
+            "player_id": 2,
+            "x": 8.5,
+            "y": 9.5,
+            "genie_id": 109,
+            "object_ids": (4242,),
+        },
+    )
+    assert_value(
+        actions[5]["decoded"],
+        {
+            "command": "queue",
+            "player_id": 2,
+            "genie_id": 83,
+            "genie_producer_id": 109,
+            "amount": 2,
+            "object_ids": (7773,),
+        },
+    )
     with assert_raises(ValueError):
         inspect_archive(replay[:-1], ".aoe2record")
 
@@ -112,6 +159,8 @@ def original_aoe2_archive() -> None:
         player_data += pack("<Bxxx2i5xH", 2, *relations, len(name) + 1)
         player_data += name + b"\x00\x00" + pack("<Ix4f", 4, food, 15, 20, 25)
         player_data += b"\x00" * 16
+        token = b"CELTIC-CIV" if seat else b"GAIA"
+        player_data += pack("<B8xi5x2sH", 11, -1, b"\x60\x0a", len(token)) + token
         player_data += b"\x0b\x00\x00\x00\x00\x00\x02\x00\x00"
         player_data += pack("<BBHHIfIIBff", 70, seat, 83, 0, 0xFFFFFFFF, 25.0, 0, seat + 5, 2, 9.5, 8.25)
         player_data += b"\xff" * 8 + b"\x01" + b"\x00" * 16 + b"\x0b"
@@ -119,12 +168,54 @@ def original_aoe2_archive() -> None:
         bytes(player_data), dimensions_offset, player_data_offset, include_objects=True
     )
     assert_value(players[1]["name"], "Player")
+    assert_value(players[1]["civilization_token"], "CELTIC-CIV")
     assert_value(players[1]["diplomacy"], [0, 1])
     assert_value(players[1]["resources"], {"food": 123.5, "wood": 15.0, "stone": 20.0, "gold": 25.0})
     units = players[1]["object_candidates"]
     assert_value(len(units), 1)
     assert_value((units[0]["object_id"], units[0]["genie_id"], units[0]["hp"]), (6, 83, 25.0))
     assert_value((units[0]["x"], units[0]["y"]), (9.5, 8.25))
+
+    scenario_name = b"1_Wallace_1.aoe2scenario"
+    header = b"path/" + scenario_name + b"\0" + pack("<H", len(scenario_name)) + scenario_name
+    reference = scenario_reference(header)
+    assert_value(reference, {"source_file": scenario_name.decode(), "offset": 8 + len(scenario_name)})
+    original = {
+        "player_map": {"0": 1, "1": 0},
+        "players": [{"player_id": 0, "civilization": "GAIA"}, {"player_id": 1, "civilization": "CELTIC-CIV"}],
+        "definitions": {"83": {"fqon": "pack.Villager"}},
+        "triggers": [{"trigger_id": 9, "name": "Intro"}],
+    }
+    manifest = {
+        "scenario_fqon": "pack.Mission",
+        "player_setup_fqon": "pack.Setup",
+        "ScenarioDefinition": {
+            "source_file": scenario_name.decode(),
+            "original_scenario": original,
+            "players": [{"PlayerDefinition.player_id": seat} for seat in range(2)],
+            "EntityPlacement": [
+                {
+                    "AttributeOverrides": {"source_id": 6, "genie_id": 83},
+                    "ScenarioObjectId": "object_6",
+                    "PlayerId": 0,
+                }
+            ],
+        },
+    }
+    binding = bind_world(
+        players, reference, manifest, [{"data_name": ""}] * 13 + [{"data_name": "CELTIC-CIV"}]
+    )
+    assert_value(binding["scenario"]["scenario_fqon"], "pack.Mission")
+    assert_value(players[1]["openage_player_id"], 0)
+    assert_value(players[1]["civilization_fqon"], "de2_base.data.civ.celts.celts.Celts")
+    assert_value((units[0]["entity_fqon"], units[0]["scenario_object_id"]), ("pack.Villager", "object_6"))
+    with assert_raises(ValueError):
+        bind_world(players, None, manifest, None)
+    trigger = pack("<IB26xI1xI", 1, 2, 1, 6) + b"Intro\0"
+    assert_value(
+        trigger_evidence(trigger, 0, original["triggers"]), [{"trigger_id": 9, "offset": 4, "state_raw": 2}]
+    )
+    assert_value(trigger_evidence(trigger[:-1], 0, original["triggers"]), None)
 
 
 def standard_game_maps() -> None:
@@ -159,6 +250,17 @@ def standard_game_maps() -> None:
     assert_value(same_seed, generate(13, 128, "标准", 4, "林间空地"))
     assert_value(same_seed.placements != generate(14, 128, "标准", 4, "林间空地").placements, True)
     assert_value(len(same_seed.placements) > len(generate(13, 128, "稀少", 4, "林间空地").placements), True)
+    # Gold and stone mines must form contiguous clusters rather than isolated tiles.
+    for suffix in (".GoldMine", ".StoneMine"):
+        tiles = {
+            (int(obj.position[0]), int(obj.position[1]))
+            for obj in same_seed.placements
+            if obj.entity_definition_fqon.endswith(suffix)
+        }
+        assert_value(len(tiles) > 0, True)
+        for x, y in tiles:
+            has_neighbor = any((x + dx, y + dy) in tiles for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+            assert_value(has_neighbor, True)
     with assert_raises(ValueError):
         generate(-1, 96, "标准", 2, "开阔平原")
     with TemporaryDirectory() as directory:

@@ -118,15 +118,23 @@ bin/run inspect-aoe2 game.aoe2record --timeline -o game-actions.json
 ```
 
 The tool reports snapshot size and version for DE single-player and multiplayer saves and DE replays.
+Passing a DE save to `main --load-save` checks its envelope and reports the import blocker.
+Original save resume requires a verified active-object roster, scenario and player mappings, and restored pending tasks.
 For a supported single-chapter replay it also reports duration and action counts.
 `--timeline` extracts the original command IDs, sequence numbers, timestamps in milliseconds, and raw payloads in order.
-For verified modern DE payloads it also decodes move and stop commands, retaining original player and object IDs.
+For verified modern DE payloads it decodes movement, target orders, stop, construction placement, rally points, training and research inputs, retaining original player and object IDs.
 A null object list indicates a move whose unit selection is absent from its payload.
 `--terrain` includes the terrain grid for the supported version 68 Wallace Mission 1 save.
 `--map-size WIDTH HEIGHT` extracts terrain IDs and elevations from a DE save or replay with the corresponding map dimensions and save version 62 or later.
-Add `--players` to include decoded player identities, diplomacy and resource stocks for the supported 67.x and 68.x layouts.
+Add `--players` to include decoded player identities, civilization tokens, diplomacy and resource stocks for the supported 67.x and 68.x layouts.
 Stocks are reported as stored, including fractional values.
 `--objects` adds candidate object prefixes with source IDs, type IDs, position and health, which may include sleeping or display-only objects.
+`--bind-scenario PATH/scenario.json` uses the converted mission's map dimensions and verifies the embedded scenario name and player seats.
+The binding prefers scenario-specific entity definitions and uses converter lookups for recognized generic definitions.
+Scenario object names require a unique matching source instance, type and owner.
+Pass `--civilization-catalog PATH/civilization_metadata.json.gz` to resolve snapshot civilization tokens to DE2 converter IDs and PlayerSetup definitions.
+`--snapshot-range OFFSET SIZE` prints up to 4096 bytes of decoded payload around a reported offset.
+See [original save and replay import](code/game_simulation/original_import.md) for pending work on action and trigger state.
 The JSON is conversion input.
 Engine playback and takeover require an imported initial world, an object-ID mapping, and matching simulation rules.
 An importer can write normalized V2 records and pass them to `bin/run pack-save records.txt -o checkpoint.oasave`.

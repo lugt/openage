@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 import typing
+from pathlib import Path
 
 from ..log import info, warn
 
@@ -158,6 +159,23 @@ def main(args, error):
         error("--load-save requires a checkpoint without active AI")
     if args.load_save and args.play_replay:
         error("--play-replay supplies its own initial state")
+    if args.load_save:
+        from ..scenario.aoe2_archive import SAVE_EXTENSIONS, inspect_archive
+
+        source = Path(args.load_save)
+        suffix = source.suffix.lower()
+        if suffix in SAVE_EXTENSIONS:
+            try:
+                original = inspect_archive(source.read_bytes(), suffix)
+            except (OSError, ValueError) as exc:
+                error(str(exc))
+                return
+            error(
+                f"Detected Definitive Edition save {original['save_version']} in {source.name}. "
+                "Direct resume requires conversion of the active-object roster, pending jobs, "
+                "campaign trigger state and running AI state. Use inspect-aoe2 to inspect the file."
+            )
+            return
     if args.takeover_at is not None or args.replay_player is not None:
         if not args.play_replay:
             error("--takeover-at and --replay-player require --play-replay")
@@ -427,8 +445,6 @@ def main(args, error):
 
     # start the game, continue in main_cpp.pyx!
     if args.ai_config or args.takeover_ai_config:
-        from pathlib import Path
-
         if args.ai_config:
             args.ai_config_json = Path(args.ai_config).read_text(encoding="utf-8")
         if args.takeover_ai_config:
