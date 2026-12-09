@@ -3,6 +3,7 @@
 #include "object.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <optional>
@@ -117,10 +118,13 @@ void WorldObject::update_uniforms(const time::time_t &time,
 	// Animation information
 	auto [last_update, animation_info] = this->animation_info.frame(time);
 
+	const float brightness = this->get_fog_brightness(time, visibility);
+
 	for (size_t layer_idx = 0; layer_idx < this->layer_uniforms.size(); ++layer_idx) {
 		auto &layer_unifs = this->layer_uniforms.at(layer_idx);
 		layer_unifs->update(this->picking_id, selectable ? this->ref_id + 1u : 0u);
 		layer_unifs->update(this->fog_hidden, hidden_by_fog);
+		layer_unifs->update(this->fog_brightness, brightness);
 		layer_unifs->update(this->player_color, this->owner);
 		layer_unifs->update(this->obj_world_position, current_pos.to_world_space());
 
@@ -269,10 +273,43 @@ bool WorldObject::is_hidden_by_fog(const time::time_t &time, const gamestate::Vi
 		return false;
 	}
 	if (this->render_entity->is_selectable()) {
-		return not visibility->contains(this->ref_id);
+		if (visibility->contains(this->ref_id)) {
+			return false;
+		}
+		if (this->render_entity->is_visible_in_fog()) {
+			const auto point = this->position.get(time);
+			return visibility->at(static_cast<int64_t>(std::floor(point.ne.to_double())),
+			                      static_cast<int64_t>(std::floor(point.se.to_double())))
+			    == gamestate::TileVisibility::Unexplored;
+		}
+		return true;
 	}
 	const auto point = this->position.get(time);
-	return visibility->at(point.ne.to_int(), point.se.to_int()) != gamestate::TileVisibility::Visible;
+	const auto tile = visibility->at(static_cast<int64_t>(std::floor(point.ne.to_double())),
+	                                 static_cast<int64_t>(std::floor(point.se.to_double())));
+	if (this->render_entity->is_visible_in_fog()) {
+		return tile == gamestate::TileVisibility::Unexplored;
+	}
+	return tile != gamestate::TileVisibility::Visible;
+}
+
+float WorldObject::get_fog_brightness(const time::time_t &time, const gamestate::VisibilitySnapshot *visibility) const {
+	if (not visibility) {
+		return 1.0f;
+	}
+	if (this->render_entity->is_selectable() and visibility->contains(this->ref_id)) {
+		return 1.0f;
+	}
+	const auto point = this->position.get(time);
+	const auto tile = visibility->at(static_cast<int64_t>(std::floor(point.ne.to_double())),
+	                                 static_cast<int64_t>(std::floor(point.se.to_double())));
+	if (tile == gamestate::TileVisibility::Visible) {
+		return 1.0f;
+	}
+	if (tile == gamestate::TileVisibility::Explored) {
+		return 100.0f / 255.0f;
+	}
+	return 0.0f;
 }
 
 bool WorldObject::is_visible(const camera::Frustum2d &frustum,

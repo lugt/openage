@@ -107,6 +107,9 @@ void GameEntity::set_render_entity(const std::shared_ptr<renderer::world::Render
 	// TODO: Transfer state from old render entity to new one?
 
 	this->render_entity = entity;
+	if (this->render_entity) {
+		this->render_entity->set_visible_in_fog(this->visible_in_fog);
+	}
 }
 
 void GameEntity::remove_from_renderer() {

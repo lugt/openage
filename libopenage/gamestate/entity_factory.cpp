@@ -467,6 +467,11 @@ void EntityFactory::init_components(const std::shared_ptr<openage::event::EventL
 			}
 			gather->add_ability(ability_obj);
 		}
+		else if (ability_obj.extends("engine.ability.type.Visibility")) {
+			if (ability_obj.has("Visibility.visible_in_fog")) {
+				entity->visible_in_fog = ability_obj.get_bool("Visibility.visible_in_fog");
+			}
+		}
 		else if (ability_obj.extends("engine.ability.type.DropResources")) {
 			auto storage = std::make_shared<component::ResourceStorage>(loop, ability_obj);
 			entity->add_component(storage);

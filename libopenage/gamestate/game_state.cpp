@@ -171,7 +171,29 @@ std::shared_ptr<const VisibilitySnapshot> GameState::visibility(player_id_t play
 
 bool GameState::can_see(player_id_t player, entity_id_t entity) const {
 	const auto view = this->visibility(player);
-	return not view or view->contains(entity);
+	if (not view or view->contains(entity)) {
+		return true;
+	}
+	const auto it = this->game_entities.find(entity);
+	if (it == this->game_entities.end() or not it->second or not it->second->visible_in_fog
+	    or not it->second->resource_spot) {
+		return false;
+	}
+	if (it->second->is_dead() and not it->second->is_harvestable_carcass()) {
+		return false;
+	}
+	const auto pos = it->second->try_get_component_as<component::Position>(component::component_t::POSITION);
+	if (not pos) {
+		return false;
+	}
+	const auto &keys = pos->get_positions().get_container();
+	if (keys.begin() == keys.end()) {
+		return false;
+	}
+	const auto point = std::prev(keys.end())->value;
+	return view->at(static_cast<int64_t>(std::floor(point.ne.to_double())),
+	                static_cast<int64_t>(std::floor(point.se.to_double())))
+	    != TileVisibility::Unexplored;
 }
 
 PlayerEconomy GameState::player_economy(player_id_t player) const {

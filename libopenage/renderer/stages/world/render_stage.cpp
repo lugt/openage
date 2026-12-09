@@ -155,6 +155,7 @@ void WorldRenderStage::update_renderables(WorldObject &object, RenderPass &pass,
 			"flip_x", false,
 			"flip_y", false,
 			"u_id", object.get_id(),
+			"fog_brightness", 1.0f,
 			"opacity", opacity);
 
 		// The preview is blended onto the screen once, from its own color pass.
@@ -238,6 +239,7 @@ void WorldRenderStage::initialize_render_pass(size_t width,
 
 void WorldRenderStage::init_uniform_ids() {
 	WorldObject::fog_hidden = this->display_shader->get_uniform_id("fog_hidden");
+	WorldObject::fog_brightness = this->display_shader->get_uniform_id("fog_brightness");
 	WorldObject::picking_id = this->display_shader->get_uniform_id("u_id");
 	WorldObject::player_color = this->display_shader->get_uniform_id("player_color");
 	WorldObject::obj_world_position = this->display_shader->get_uniform_id("obj_world_position");

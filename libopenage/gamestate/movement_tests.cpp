@@ -425,6 +425,9 @@ void tree_felling_and_wood_techs() {
 	loop->reach_time(time::time_t::from_double(2.6), state);
 	TESTEQUALS(tree1->resource_spot->felled, true);
 	TESTEQUALS(tree1->is_dead(), false);
+	TESTEQUALS(tree1->visible_in_fog, true);
+	TESTEQUALS(tree_render->is_visible_in_fog(), true);
+	TESTEQUALS(worker->visible_in_fog, false);
 	TESTEQUALS(tree_render->get_animation_path().get(time::time_t::from_double(2.6)).ends_with("death_oak_tree.sprite"), true);
 
 	loop->reach_time(time::time_t::from_double(40.0), state);

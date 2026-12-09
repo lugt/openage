@@ -82,6 +82,8 @@ public:
 	void mark_removed(const time::time_t &at);
 	bool is_removed(const time::time_t &at) const;
 	bool is_selectable() const { return not this->removed.load(); }
+	void set_visible_in_fog(bool visible) { this->visible_in_fog.store(visible); }
+	bool is_visible_in_fog() const { return this->visible_in_fog.load(); }
 
 	/**
 	 * Get the position of the entity inside the game world.
@@ -118,6 +120,7 @@ private:
 	 * ID of the game entity in the gamestate.
 	 */
 	uint32_t ref_id;
+	std::atomic<bool> visible_in_fog{false};
 	uint32_t owner{0};
 	std::atomic<bool> removed{false};
 	time::time_t removal_time = time::TIME_MIN;

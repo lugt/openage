@@ -110,6 +110,7 @@ public:
 	}
 	int64_t genie_id = -1;
 	double line_of_sight = 0;
+	bool visible_in_fog = false;
 	int64_t population_used = 0;
 	int64_t population_provided = 0;
 	nyan::fqon_t definition;

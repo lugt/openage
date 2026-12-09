@@ -145,6 +145,8 @@ public:
 	void clear_uniforms();
 	/** Use the same fog rule for draw submission and shader uniforms. */
 	bool is_hidden_by_fog(const time::time_t &time, const gamestate::VisibilitySnapshot *visibility) const;
+	/** Return brightness multiplier for fog of war (1.0 when visible, dimmed when explored). */
+	float get_fog_brightness(const time::time_t &time, const gamestate::VisibilitySnapshot *visibility) const;
 
 	/**
 	 * Check whether the object is visible in the camera view.
@@ -167,6 +169,7 @@ public:
 	inline static uniform_id_t player_color;
 	inline static uniform_id_t picking_id;
 	inline static uniform_id_t fog_hidden;
+	inline static uniform_id_t fog_brightness;
 	inline static uniform_id_t tile_params;
 	inline static uniform_id_t scale;
 	inline static uniform_id_t subtex_size;
