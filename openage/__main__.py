@@ -180,6 +180,14 @@ def main(argv=None):
     devmodes = global_cli.add_mutually_exclusive_group()
     devmodes.add_argument("--devmode", action="store_true", help="force-enable development mode")
     devmodes.add_argument("--no-devmode", action="store_true", help="force-disable development mode")
+    global_cli.add_argument(
+        "--assert-flags",
+        action="append",
+        default=[],
+        metavar="SPEC",
+        help="configure runtime debug assertion flags, overrides, and parameters "
+             "(e.g. 'all,-renderer', 'none,+pathfinding+movement,pathfinding.max_expansions=4096')",
+    )
 
     # shared directory arguments for most subcommands
     cfg_cli = argparse.ArgumentParser(add_help=False)

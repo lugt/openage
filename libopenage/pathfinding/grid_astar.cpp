@@ -42,6 +42,7 @@
 #include <utility>
 #include <vector>
 
+#include "error/error.h"
 #include "gamestate/component/api/footprint.h"
 #include "log/log.h"
 #include "log/message.h"
@@ -331,6 +332,13 @@ GridAStarPathfinder::Result GridAStarPathfinder::find_path(
 	g_score[start] = 0;
 	open_set.emplace(start_h, start_h, 0, start.x, start.y, 0);
 
+	const bool check_budget = OPENAGE_ASSERT_NAMED_ENABLED(
+		error::AssertFlag::Pathfinding, "pathfinding.astar_budget");
+	const int64_t max_expansions = check_budget
+		? error::AssertConfig::get_param_int("pathfinding.max_expansions", 65536)
+		: 0;
+	int64_t expansions = 0;
+
 	while (not open_set.empty()) {
 		const auto [cur_f, cur_h, cur_bias, cur_x, cur_y, popped_g] = open_set.top();
 		(void)cur_f;
@@ -341,6 +349,17 @@ GridAStarPathfinder::Result GridAStarPathfinder::find_path(
 		const auto current_g_it = g_score.find(current);
 		if (current_g_it == g_score.end() or popped_g != current_g_it->second) {
 			continue;
+		}
+		if (check_budget) {
+			++expansions;
+			OPENAGE_ASSERT_PATH_NAMED(
+				"pathfinding.astar_budget",
+				expansions <= max_expansions,
+				("A* expansion budget exceeded: start=(%d,%d) target=(%d,%d) expansions=%lld limit=%lld open=%zu",
+				 start.x, start.y, target.x, target.y,
+				 static_cast<long long>(expansions),
+				 static_cast<long long>(max_expansions),
+				 open_set.size()));
 		}
 		const int current_g = popped_g;
 

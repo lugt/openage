@@ -2,6 +2,7 @@
 
 #include "pathfinding/navigation_service.h"
 
+#include "error/error.h"
 #include "log/log.h"
 #include "log/message.h"
 
@@ -81,6 +82,10 @@ std::vector<coord::phys3> NavigationService::smooth_path(
 				break;
 			}
 		}
+		OPENAGE_ASSERT_PATH_NAMED(
+			"pathfinding.smooth_progress",
+			next > anchor,
+			("smooth_path stalled at anchor=%zu next=%zu raw_size=%zu", anchor, next, raw.size()));
 		out.push_back(raw[next]);
 		anchor = next;
 	}

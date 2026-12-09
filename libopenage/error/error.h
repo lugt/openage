@@ -16,6 +16,7 @@
 #include "../util/compiler.h"
 // pxd: from libopenage.log.message cimport message
 #include "../log/message.h"
+#include "assert_flags.h"
 
 // pxd: from libopenage.error.backtrace cimport Backtrace
 namespace openage {
@@ -223,6 +224,53 @@ inline std::string format_is_true_msg(const char *fmt, ...) {
 		} \
 	} \
 	while (0)
+
+/**
+ * Release-strippable, runtime-flag-configurable debug assertions.
+ *
+ * In Release builds (NDEBUG defined, unless OPENAGE_ENABLE_DEBUG_ASSERTS is set),
+ * these expand to no-ops with zero runtime overhead.
+ * In Debug builds, each assertion is gated by an AssertFlag (or bitwise combination)
+ * and optional assertion name, configurable via `--assert-flags` / `OPENAGE_ASSERT_FLAGS`.
+ */
+#if OPENAGE_DEBUG_ASSERTS_COMPILED
+#define OPENAGE_ASSERT_FLAG_ENABLED(Flags) \
+	(::openage::error::AssertConfig::is_enabled((Flags)))
+
+#define OPENAGE_ASSERT_NAMED_ENABLED(Flags, Name) \
+	(::openage::error::AssertConfig::is_enabled((Flags), (Name)))
+
+#define OPENAGE_ASSERT_FLAG(Flags, Condition, MsgTuple) \
+	do { \
+		if (::openage::error::AssertConfig::is_enabled((Flags)) and not (Condition)) [[unlikely]] { \
+			::openage::error::handle_assert_failure( \
+				MSG(err) << "Debug assertion failed (" #Condition "): " \
+				         << ::openage::error::format_is_true_msg MsgTuple); \
+		} \
+	} \
+	while (0)
+
+#define OPENAGE_ASSERT_FLAG_NAMED(Flags, Name, Condition, MsgTuple) \
+	do { \
+		if (::openage::error::AssertConfig::is_enabled((Flags), (Name)) and not (Condition)) [[unlikely]] { \
+			::openage::error::handle_assert_failure( \
+				MSG(err) << "Debug assertion [" << (Name) << "] failed (" #Condition "): " \
+				         << ::openage::error::format_is_true_msg MsgTuple); \
+		} \
+	} \
+	while (0)
+#else
+#define OPENAGE_ASSERT_FLAG_ENABLED(Flags) (false)
+#define OPENAGE_ASSERT_NAMED_ENABLED(Flags, Name) (false)
+#define OPENAGE_ASSERT_FLAG(Flags, Condition, MsgTuple) ((void)0)
+#define OPENAGE_ASSERT_FLAG_NAMED(Flags, Name, Condition, MsgTuple) ((void)0)
+#endif
+
+#define OPENAGE_ASSERT_PATH(Condition, MsgTuple) \
+	OPENAGE_ASSERT_FLAG(::openage::error::AssertFlag::Pathfinding, Condition, MsgTuple)
+
+#define OPENAGE_ASSERT_PATH_NAMED(Name, Condition, MsgTuple) \
+	OPENAGE_ASSERT_FLAG_NAMED(::openage::error::AssertFlag::Pathfinding, Name, Condition, MsgTuple)
 
 } // namespace error
 

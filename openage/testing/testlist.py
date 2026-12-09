@@ -155,6 +155,7 @@ def tests_cpp():
     yield "openage::testing::ai_build_scheduler"
     yield "openage::testing::ai_mission_director"
     yield "openage::testing::ranged_projectile_hit_dodge_and_ai"
+    yield "openage::error::tests::assert_flags"
     yield "openage::testing::wildlife_neighbors"
     yield "openage::gamestate::event::tests::construction_schedule"
     yield "openage::testing::nyan_input_bounds"

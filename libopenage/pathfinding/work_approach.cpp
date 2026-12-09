@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include "coord/tile.h"
+#include "error/error.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/map.h"
 #include "pathfinding/grid_astar.h"
@@ -449,6 +450,10 @@ std::vector<coord::phys3> plan_work_route(
 	std::unordered_map<CellPosition, NavigationService::Path, gamestate::scenario::CellHash> dynamic_cache;
 	constexpr size_t MAX_DYNAMIC_PROBES = 12;
 	size_t dynamic_probes = 0;
+	const int64_t max_work_probes = OPENAGE_ASSERT_NAMED_ENABLED(
+		error::AssertFlag::Pathfinding, "pathfinding.work_probe_budget")
+		? error::AssertConfig::get_param_int("pathfinding.max_work_probes", 16)
+		: 0;
 
 	for (const auto &cand : candidates) {
 		if (cand.euclid + cand.penalty >= best_score - 1e-6) {
@@ -477,7 +482,24 @@ std::vector<coord::phys3> plan_work_route(
 			if (dynamic_probes >= MAX_DYNAMIC_PROBES) {
 				continue;
 			}
+			OPENAGE_ASSERT_PATH_NAMED(
+				"pathfinding.work_duplicate_entry",
+				not dynamic_cache.contains(cand.entry_cell),
+				("Duplicate dynamic A* probe for entry_cell=(%d,%d) worker=%u",
+				 cand.entry_cell.x, cand.entry_cell.y, worker.get_id()));
+			OPENAGE_ASSERT_PATH_NAMED(
+				"pathfinding.work_occupied_entry",
+				not occupancy or cand.entry_cell == *start_cell
+					or occupancy->can_occupy(worker.get_id(),
+					                         mover_bounds_at(cand.entry_cell.x + 0.5, cand.entry_cell.y + 0.5, mover)),
+				("Dynamic A* launched for occupied entry_cell=(%d,%d) worker=%u",
+				 cand.entry_cell.x, cand.entry_cell.y, worker.get_id()));
 			++dynamic_probes;
+			OPENAGE_ASSERT_PATH_NAMED(
+				"pathfinding.work_probe_budget",
+				static_cast<int64_t>(dynamic_probes) <= max_work_probes,
+				("Work approach dynamic A* probe budget exceeded: probes=%zu limit=%lld worker=%u",
+				 dynamic_probes, static_cast<long long>(max_work_probes), worker.get_id()));
 			auto path = nav->request_path(*start_cell, cand.entry_cell, mover,
 			                              [&](CellPosition a, CellPosition b) {
 				const auto pa = a == *start_cell ? from : coord::tile{a.x, a.y}.to_phys3_center();

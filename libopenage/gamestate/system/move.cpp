@@ -373,6 +373,14 @@ const time::time_t Move::move_default(const std::shared_ptr<gamestate::GameEntit
 	}
 	else if (retry_on_block and obstructed and attempt == MAX_REPLAN_ATTEMPTS) {
 		log::log(WARN << "Movement replan limit reached for entity " << entity->get_id());
+		OPENAGE_ASSERT_FLAG_NAMED(
+			error::AssertFlag::PathfindingStrict,
+			"movement.replan_limit",
+			false,
+			("Movement replan limit reached (%u attempts) for entity=%u at=(%.2f,%.2f) dest=(%.2f,%.2f)",
+			 attempt, entity->get_id(),
+			 reached.ne.to_double(), reached.se.to_double(),
+			 destination.ne.to_double(), destination.se.to_double()));
 	}
 	return duration;
 }

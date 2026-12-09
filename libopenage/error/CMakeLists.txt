@@ -1,4 +1,5 @@
 add_sources(libopenage
+	assert_flags.cpp
 	backtrace.cpp
 	demo.cpp
 	error.cpp
@@ -17,6 +18,7 @@ if(APPLE)
 endif()
 
 pxdgen(
+	assert_flags.h
 	backtrace.h
 	error.h
 	handlers.h

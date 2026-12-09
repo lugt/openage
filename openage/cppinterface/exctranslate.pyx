@@ -17,6 +17,7 @@ from cpython.pystate cimport PyFrameObject, PyThreadState, PyThreadState_Get
 from libcpp cimport bool as cppbool
 
 from libopenage.log.message cimport message
+from libopenage.error.assert_flags cimport AssertConfig
 from libopenage.error.error cimport Error
 from libopenage.error.backtrace cimport backtrace_symbol
 from libopenage.pyinterface.functional cimport Func1
@@ -285,5 +286,11 @@ def setup(args):
         Error.debug_break_on_create(True)
     else:
         Error.debug_break_on_create(False)
+
+    assert_specs = getattr(args, "assert_flags", None) or []
+    for spec in assert_specs:
+        AssertConfig.configure(spec.encode("utf-8"))
+    if assert_specs:
+        info("Debug assertions configured: %s", AssertConfig.describe().decode("utf-8"))
 
     pyexception_bt_get_symbols.bind0(pyexception_bt_get_symbols_impl)
