@@ -94,6 +94,39 @@ def generate_map(seed: int, size: int, abundance: str, players: int, template: s
         x, y = tile
         return 1 <= x < size - 1 and 1 <= y < size - 1 and terrain[y * size + x] == GRASS
 
+    def away_from_starts(tile: Tile) -> bool:
+        x, y = tile
+        return all(max(abs(x - sx), abs(y - sy)) > 13 for sx, sy in starts)
+
+    def grow_cluster(anchor: Tile, count: int, *, require_away: bool = False) -> list[Tile]:
+        """Grow a compact 4-connected cluster of free grass tiles from anchor."""
+        if not is_grass(anchor) or anchor in occupied or (require_away and not away_from_starts(anchor)):
+            return []
+        cluster: list[Tile] = [anchor]
+        chosen: set[Tile] = {anchor}
+        ax, ay = anchor
+        while len(cluster) < count:
+            candidates: list[Tile] = []
+            for cx, cy in cluster:
+                for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                    cand = (nx, ny)
+                    if (
+                        cand not in chosen
+                        and cand not in occupied
+                        and is_grass(cand)
+                        and (not require_away or away_from_starts(cand))
+                    ):
+                        candidates.append(cand)
+            if not candidates:
+                break
+            # Prefer tiles close to the anchor so piles stay compact rather than stringy.
+            min_dist = min((x - ax) ** 2 + (y - ay) ** 2 for x, y in candidates)
+            near = [c for c in candidates if (c[0] - ax) ** 2 + (c[1] - ay) ** 2 <= min_dist + 1]
+            nxt = rng.choice(near)
+            cluster.append(nxt)
+            chosen.add(nxt)
+        return cluster
+
     for pid, (sx, sy) in enumerate(starts):
         place("town_center", "TownCenter", pid, (sx, sy), f"town_center_{pid}")
         occupied.update((sx + x, sy + y) for y in range(-3, 4) for x in range(-3, 4))
@@ -101,34 +134,28 @@ def generate_map(seed: int, size: int, abundance: str, players: int, template: s
             place("villager", "Villager", pid, (sx + dx, sy + 4))
         place("scout_cavalry", "ScoutCavalry", pid, (sx + 2, sy + 5))
 
-        # Keep the resource groups on different sides of the starting base.
+        # Place starting sheep first so resource clusters never overlap them.
+        for dx, dy in ((-5, -3), (-5, -4), (-4, -5), (-3, -5)):
+            place("sheep", "Sheep", players, (sx + dx, sy + dy))
+
+        # Keep each starting resource group as a compact cluster on its own side of the base.
         turns = [(1, 0), (0, 1), (-1, 0), (0, -1)]
         rng.shuffle(turns)
-        for (kind, name, count), (dx, dy) in zip(
+        for (kind, name, count, depth), (dx, dy) in zip(
             (
-                ("oak_tree", "OakTree", 9 + 3 * density),
-                ("berry_bush", "BerryBush", 3 + density),
-                ("gold_mine", "GoldMine", 2 + density),
-                ("stone_mine", "StoneMine", 1 + density),
+                ("oak_tree", "OakTree", 9 + 3 * density, 10),
+                ("berry_bush", "BerryBush", 4 + density, 8),
+                ("gold_mine", "GoldMine", 4 + density, 9),
+                ("stone_mine", "StoneMine", 3 + density, 9),
             ),
             turns,
             strict=True,
         ):
-            tiles = [
-                (sx + depth * dx - offset * dy, sy + depth * dy + offset * dx)
-                for depth in range(7, 13)
-                for offset in range(-3, 4)
-                if (depth + offset) % 2 == 0
-            ]
-            rng.shuffle(tiles)
-            for tile in tiles[:count]:
+            offset = rng.randint(-1, 1)
+            anchor = (sx + depth * dx - offset * dy, sy + depth * dy + offset * dx)
+            cluster = grow_cluster(anchor, count)
+            for tile in cluster:
                 place(kind, name, players, tile)
-        for dx, dy in ((-5, -3), (-5, -4), (-4, -5), (-3, -5)):
-            place("sheep", "Sheep", players, (sx + dx, sy + dy))
-
-    def away_from_starts(tile: Tile) -> bool:
-        x, y = tile
-        return all(max(abs(x - sx), abs(y - sy)) > 13 for sx, sy in starts)
 
     # Size controls the number of patches. The template controls the size
     # of each forest, while the abundance setting affects all deposits.
@@ -147,11 +174,26 @@ def generate_map(seed: int, size: int, abundance: str, players: int, template: s
                 ):
                     place("oak_tree", "OakTree", players, tile)
 
-    for kind, name in (("gold_mine", "GoldMine"), ("stone_mine", "StoneMine"), ("berry_bush", "BerryBush")):
-        for _ in range(density * size // 8):
-            tile = rng.randrange(2, size - 2), rng.randrange(2, size - 2)
-            if is_grass(tile) and away_from_starts(tile) and tile not in occupied:
-                place(kind, name, players, tile)
+    def has_free_margin(tile: Tile) -> bool:
+        x, y = tile
+        return all((x + dx, y + dy) not in occupied for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+
+    for kind, name, cluster_size, divisor in (
+        ("gold_mine", "GoldMine", 4, 32),
+        ("stone_mine", "StoneMine", 4, 36),
+        ("berry_bush", "BerryBush", 5, 40),
+    ):
+        piles = max(2, density * size // divisor)
+        for _ in range(piles):
+            for _attempt in range(24):
+                anchor = rng.randrange(3, size - 3), rng.randrange(3, size - 3)
+                if not has_free_margin(anchor):
+                    continue
+                cluster = grow_cluster(anchor, cluster_size, require_away=True)
+                if len(cluster) == cluster_size:
+                    for tile in cluster:
+                        place(kind, name, players, tile)
+                    break
     if style == "river":
         for y in range(3, size - 3, 3):
             for x in range(1, size - 1):
