@@ -433,7 +433,11 @@ void start(const std::shared_ptr<openage::event::EventLoop> &loop,
 	if (size[0] < 3 or size[1] < 3) {
 		return;
 	}
-	auto handler = std::make_shared<Controller>(std::map<std::string, Profile>{});
+	std::map<std::string, Profile> profiles{
+		{"de2_base.data.game_entity.generic.deer.deer.Deer", {"prey", coord::phys_t::from_double(0.737), coord::phys_t{4}}},
+		{"de2_base.data.game_entity.generic.bird.bird.Bird", {"bird", coord::phys_t::from_double(1.5), coord::phys_t{4}}},
+	};
+	auto handler = std::make_shared<Controller>(std::move(profiles));
 	loop->add_event_handler(handler);
 	loop->create_event(handler, target, state, time::time_t::zero());
 }

@@ -254,13 +254,22 @@ def standard_game_maps() -> None:
                 assert_value(0 <= x < 96 and 0 <= y < 96, True)
                 terrain = scenario.map.terrain_ids[y * 96 + x]
                 fish = obj.entity_definition_fqon.endswith(".Shorefish")
-                expected = random_map.WATER if fish else random_map.GRASS
-                assert_value(terrain, expected)
+                if fish:
+                    assert_value(terrain, random_map.WATER)
+                else:
+                    assert_value(terrain in random_map.LAND_TERRAINS, True)
             assert_value(random_map.SHALLOWS in scenario.map.terrain_ids, template == "河道渡口")
     same_seed = generate(13, 128, "标准", 4, "林间空地")
     assert_value(same_seed, generate(13, 128, "标准", 4, "林间空地"))
     assert_value(same_seed.placements != generate(14, 128, "标准", 4, "林间空地").placements, True)
     assert_value(len(same_seed.placements) > len(generate(13, 128, "稀少", 4, "林间空地").placements), True)
+    # RMS-style maps include multi-tier elevation, huntables, relics, and birds.
+    assert_value(1 <= max(same_seed.map.elevation) <= 2, True)
+    for expected_suffix in (".Boar", ".Deer", ".Relic", ".Bird"):
+        assert_value(
+            any(obj.entity_definition_fqon.endswith(expected_suffix) for obj in same_seed.placements),
+            True,
+        )
     # Gold and stone mines must form contiguous clusters rather than isolated tiles.
     for suffix in (".GoldMine", ".StoneMine"):
         tiles = {
