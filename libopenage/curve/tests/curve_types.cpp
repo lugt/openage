@@ -464,12 +464,13 @@ void curve_types() {
 		TESTEQUALS(restored.get(2), 40);
 		TESTEQUALS(restored.get(3), 50);
 		TESTEQUALS(restored.get(5), 60);
-
 		TESTTHROWS(restored.restore_keyframes({}));
 		TESTTHROWS(restored.restore_keyframes({{0, 0}}));
 		TESTTHROWS(restored.restore_keyframes({{time::TIME_MIN, 0}, {time::TIME_MIN, 1}}));
 		TESTTHROWS(restored.restore_keyframes({{time::TIME_MIN, 0}, {2, 2}, {1, 1}}));
 		TESTEQUALS(restored.get(3), 50);
+		restored.restore_keyframes({{time::TIME_MIN, 0}, {time::time_t{-1}, 4}});
+		TESTEQUALS(restored.get(time::TIME_MAX), 4);
 	}
 }
 
