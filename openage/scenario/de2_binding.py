@@ -83,6 +83,9 @@ def bind_world(
             "trigger_definition_count": len(original.get("triggers", [])),
         }
 
+    candidate_ids = Counter(
+        row["object_id"] for player in players for row in player.get("object_candidates", [])
+    )
     counts: Counter[str] = Counter()
     unresolved: Counter[int] = Counter()
 
@@ -117,7 +120,8 @@ def bind_world(
             counts[origin] += 1
             if fqon is None:
                 unresolved[identifier] += 1
-            placement = placements.get(row["object_id"])
+            row.pop("scenario_object_id", None)
+            placement = placements.get(row["object_id"]) if candidate_ids[row["object_id"]] == 1 else None
             if (
                 placement is not None
                 and placement["PlayerId"] == player.get("openage_player_id")
@@ -133,6 +137,9 @@ def bind_world(
                 command["openage_player_id"] = player_map.get(command["player_id"])
     return {
         "scenario": scenario,
+        "duplicate_candidate_ids": {
+            instance: count for instance, count in sorted(candidate_ids.items()) if count > 1
+        },
         "candidate_definition_counts": dict(sorted(counts.items())),
         "unresolved_genie_ids": dict(sorted(unresolved.items())),
     }

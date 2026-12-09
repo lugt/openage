@@ -20,13 +20,13 @@ OBJECT_PREFIX = struct.Struct("<BxH6xf4xIBff")
 CIVILIZATION_TOKEN = re.compile(rb"GAIA|[A-Z][A-Z0-9_-]*-CIV")
 
 
-def _object_candidates(data: bytes, seat: int, start: int, end: int) -> list[dict]:
+def _object_candidates(data: bytes, seat: int, start: int, end: int) -> tuple[int, list[dict]]:
     """Find identifiable object prefixes in a bounded modern DE player block."""
     objects = OBJECT_LIST.search(data, start, end)
     if objects is None:
         raise ValueError(f"Cannot locate original objects for seat {seat}")
     signature = re.compile(
-        rb"[\x0a\x14\x1e\x46\x50]" + re.escape(bytes((seat,))) + rb"(?!\xff\xff|\x00\x00).{4}\xff{4}",
+        rb"[\x0a\x14\x1e\x3c\x46\x50]" + re.escape(bytes((seat,))) + rb"(?!\xff\xff|\x00\x00).{4}\xff{4}",
         re.DOTALL,
     )
     rows = []
@@ -49,7 +49,7 @@ def _object_candidates(data: bytes, seat: int, start: int, end: int) -> list[dic
                 "y": y,
             }
         )
-    return rows
+    return objects.end(), rows
 
 
 def read_wallace_map(compressed: bytes) -> dict:
@@ -170,7 +170,13 @@ def read_de2_players(
                 if end is None:
                     raise ValueError(f"Missing original player block boundary after seat {seat}")
                 if include_objects:
-                    player["object_candidates"] = _object_candidates(data, seat, resource_end, end.start())
+                    start, rows = _object_candidates(data, seat, resource_end, end.start())
+                    player["object_candidates"] = rows
+                    player["object_scan"] = {
+                        "start_offset": start,
+                        "end_offset_exclusive": end.start(),
+                        "first_candidate_offset": rows[0]["offset"] if rows else None,
+                    }
                 offset = end.end()
             players.append(player)
     except (IndexError, struct.error) as exc:

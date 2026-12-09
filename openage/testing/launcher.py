@@ -162,6 +162,8 @@ def original_aoe2_archive() -> None:
         token = b"CELTIC-CIV" if seat else b"GAIA"
         player_data += pack("<B8xi5x2sH", 11, -1, b"\x60\x0a", len(token)) + token
         player_data += b"\x0b\x00\x00\x00\x00\x00\x02\x00\x00"
+        if seat == 0:
+            player_data += pack("<BBHHIfIIBff", 60, seat, 746, 0, 0xFFFFFFFF, 1.0, 2, 42, 0, 3.5, 4.5)
         player_data += pack("<BBHHIfIIBff", 70, seat, 83, 0, 0xFFFFFFFF, 25.0, 0, seat + 5, 2, 9.5, 8.25)
         player_data += b"\xff" * 8 + b"\x01" + b"\x00" * 16 + b"\x0b"
     players = read_de2_players(
@@ -171,6 +173,9 @@ def original_aoe2_archive() -> None:
     assert_value(players[1]["civilization_token"], "CELTIC-CIV")
     assert_value(players[1]["diplomacy"], [0, 1])
     assert_value(players[1]["resources"], {"food": 123.5, "wood": 15.0, "stone": 20.0, "gold": 25.0})
+    first = players[0]["object_candidates"][0]
+    assert_value((first["class"], first["object_id"]), (60, 42))
+    assert_value(first["offset"], players[0]["object_scan"]["start_offset"])
     units = players[1]["object_candidates"]
     assert_value(len(units), 1)
     assert_value((units[0]["object_id"], units[0]["genie_id"], units[0]["hp"]), (6, 83, 25.0))
@@ -209,6 +214,12 @@ def original_aoe2_archive() -> None:
     assert_value(players[1]["openage_player_id"], 0)
     assert_value(players[1]["civilization_fqon"], "de2_base.data.civ.celts.celts.Celts")
     assert_value((units[0]["entity_fqon"], units[0]["scenario_object_id"]), ("pack.Villager", "object_6"))
+    players[0]["object_candidates"].append(dict(units[0]))
+    ambiguous = bind_world(players, reference, manifest, None)
+    assert_value(ambiguous["duplicate_candidate_ids"], {6: 2})
+    assert_value("scenario_object_id" in units[0], False)
+    players[0]["object_candidates"].pop()
+
     with assert_raises(ValueError):
         bind_world(players, None, manifest, None)
     trigger = pack("<IB26xI1xI", 1, 2, 1, 6) + b"Intro\0"
@@ -620,6 +631,10 @@ def launch_contracts() -> None:
         assert_value(command[command.index("--asset-dir") + 1], str(overlay.resolve()))
         assert_value(command[command.index("--scenario-fqon") + 1], module.random_map.SCENARIO_FQON)
         assert_value(command[command.index("--modpacks") + 1], "de2_base")
+        save = Path("/checkpoint folder/game.oasave")
+        resumed = module.build_plan(standard, "game", checkpoint=(save, 2))[-1]
+        assert_value(resumed[resumed.index("--load-save") + 1], str(save))
+        assert_value(resumed[resumed.index("--save-player") + 1], "2")
         options.ignore_user_input = True
         campaign = module.build_plan(options, "game")[-1]
         assert_value("--ignore-user-input" in campaign, True)

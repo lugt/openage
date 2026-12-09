@@ -23,8 +23,14 @@ Complete per-run logs are saved under `logs/launcher/`, while the on-screen log 
 The log folder button opens that directory.
 
 Open **高级选项 → 存档查看** and choose an openage `.oasave` file.
+Use **打开存档** to resume with the current scenario settings and the seat entered on this page.
+For a seeded standard game, select its original map settings and seed before opening the save.
+Saved AI controllers resume automatically.
+For saves without AI, enable **为其他席位启动已配置的 AI** to start fresh controllers using the selected game's profiles.
 Use **打印到日志** to inspect its sections in the launcher, or **导出文本…** to save the complete UTF-8 output.
-Both actions use `bin/run dump-save` through the configured executable.
+For DE `.aoe2spgame` and `.aoe2mpgame` files, the same buttons use `inspect-aoe2` and can save a JSON report.
+**打开存档** checks the original save's format and reports the import blocker before launching the engine.
+Playable original save import requires converting the original world and pending tasks.
 The viewer also opens historical openage text saves.
 Drag the divider in the advanced window to resize the log pane.
 For an interactive converter prompt, type a response in the input field and send it.
@@ -84,7 +90,7 @@ Every player starts with a generic civilization, a Town Center, three villagers 
 Opponents default to HD 3.6 on Moderate and can use any of the three AI profiles.
 Destroy the opponents' starting Town Centers and defend your own.
 The launcher builds a temporary Mission Pack for the session using converted `de2_base` assets.
-Standard games follow the same [active AI save and restore limitations](code/game_simulation/ai.md#shared-controller-behavior) as other games.
+Standard games use the same [AI checkpoint](code/game_simulation/ai.md#shared-controller-behavior) as other games.
 River crossings use a converted road graphic when the shallows graphic is missing.
 The generator uses original templates and has no dependency on AoE II random map scripts.
 

@@ -712,6 +712,7 @@ def command_text(command: list[str]) -> str:
 
 def build_plan(
     options: Options, task: str, ai_config_path: Path | None = None, standard_assets: Path | None = None,
+    *, checkpoint: tuple[Path, int] | None = None,
 ) -> list[list[str]]:
     """Resolve a launch into explicit commands; raise on incompatible settings."""
     executable = str(Path(options.executable).expanduser().resolve())
@@ -756,6 +757,9 @@ def build_plan(
             game_args.extend(("--modpacks", *options.modpacks.split()))
         if ai_config_path is not None:
             game_args.extend(("--ai-config", str(ai_config_path)))
+        if checkpoint is not None:
+            source, player = checkpoint
+            game_args.extend(("--load-save", str(source), "--save-player", str(player)))
         if options.campaign_category and options.campaign_category != BUILTIN_CATEGORY:
             if options.headless:
                 raise ValueError("战役启动需要窗口;无头回归请使用测试页。")
@@ -1349,37 +1353,87 @@ def create_window(settings_path: Path = SETTINGS):
         adv_win.bind(event_name, scroll_setup, add="+")
 
     save_path = tk.StringVar()
+    save_player = tk.StringVar(value="0")
+    save_ai = tk.BooleanVar(value=False)
+    original_save_suffixes = {".aoe2spgame", ".aoe2mpgame"}
 
     def choose_save():
-        path = filedialog.askopenfilename(parent=adv_win, filetypes=[("openage 存档", "*.oasave")])
+        path = filedialog.askopenfilename(parent=adv_win, filetypes=[
+            ("游戏存档", ("*.oasave", "*.aoe2spgame", "*.aoe2mpgame")),
+            ("所有文件", "*"),
+        ])
         if path:
             save_path.set(path)
 
-    def inspect_save(export: bool = False):
+    def selected_save():
         if running:
             return
         if not save_path.get().strip():
             choose_save()
-        if not save_path.get().strip():
+        if selected := save_path.get().strip():
+            return Path(selected).expanduser().resolve()
+
+    def inspect_save(export: bool = False):
+        source = selected_save()
+        if source is None:
             return
-        source = Path(save_path.get()).expanduser().resolve()
         executable = Path(variables["executable"].get()).expanduser().resolve()
-        command = [str(executable), "dump-save", str(source)]
+        original = source.suffix.lower() in original_save_suffixes
+        command = [str(executable), "inspect-aoe2" if original else "dump-save", str(source)]
         if export:
+            suffix = ".json" if original else ".txt"
             path = filedialog.asksaveasfilename(
-                parent=adv_win, defaultextension=".txt", filetypes=[("文本文件", "*.txt")],
-                initialfile=source.with_suffix(".txt").name,
+                parent=adv_win, defaultextension=suffix, filetypes=[("文本文件", f"*{suffix}")],
+                initialfile=source.with_suffix(suffix).name,
             )
             if not path:
                 return
             command.extend(("--output", path))
         launch_custom([command])
 
+    def open_save():
+        source = selected_save()
+        if source is None:
+            return
+        try:
+            selected = current_options()
+            if source.suffix.lower() in original_save_suffixes:
+                executable = Path(selected.executable).expanduser().resolve()
+                launch_custom([[str(executable), "main", "--load-save", str(source)]])
+                return
+            player = int(save_player.get())
+            if not 0 <= player <= 0xFFFFFFFF:
+                raise ValueError("玩家席位必须是非负整数。")
+            profiles = build_ai_config(selected) if save_ai.get() else None
+            opponents = [entry for entry in (profiles or {}).get("players", []) if entry["player"] != player]
+            config = {"players": opponents} if opponents else None
+            checkpoint = (source, player)
+            plan = build_plan(selected, "game", checkpoint=checkpoint)
+            prepare = config is not None or ai_scene_key(selected) == "standard"
+            launch_custom(plan, game_launch=(selected, config) if prepare else None, checkpoint=checkpoint)
+        except (ValueError, OSError, KeyError, tk.TclError) as error:
+            messagebox.showerror("无法打开存档", str(error), parent=adv_win)
+
     ttk.Label(page_save, text="存档文件").grid(row=0, column=0, sticky="w", padx=6)
     ttk.Entry(page_save, textvariable=save_path).grid(row=0, column=1, sticky="ew", padx=6)
     ttk.Button(page_save, text="浏览…", command=choose_save).grid(row=0, column=2, padx=6)
-    ttk.Button(page_save, text="打印到日志", command=inspect_save).grid(row=1, column=1, sticky="w", padx=6, pady=6)
-    ttk.Button(page_save, text="导出文本…", command=lambda: inspect_save(True)).grid(row=1, column=2, padx=6, pady=6)
+    ttk.Button(page_save, text="打印到日志", command=inspect_save).grid(
+        row=1, column=1, sticky="w", padx=6, pady=6,
+    )
+    ttk.Button(page_save, text="导出文本…", command=lambda: inspect_save(True)).grid(
+        row=1, column=2, padx=6, pady=6,
+    )
+    ttk.Label(page_save, text="玩家席位").grid(row=2, column=0, sticky="w", padx=6)
+    ttk.Entry(page_save, textvariable=save_player, width=8).grid(row=2, column=1, sticky="w", padx=6)
+    ttk.Checkbutton(page_save, text="为其他席位启动已配置的 AI", variable=save_ai).grid(
+        row=3, column=1, sticky="w", padx=6,
+    )
+    ttk.Button(page_save, text="打开存档", command=open_save).grid(row=2, column=2, rowspan=2, padx=6)
+    ttk.Label(
+        page_save, text="原生存档使用当前关卡或地图。AoE II DE 原版存档目前可检查导入状态。",
+    ).grid(
+        row=4, column=0, columnspan=3, sticky="w", padx=6, pady=6,
+    )
 
     def ai_selection():
         return Options(
@@ -2004,6 +2058,7 @@ def create_window(settings_path: Path = SETTINGS):
         plan: list[list[str]],
         refresh_after: bool = False,
         game_launch: tuple[Options, dict[str, Any] | None] | None = None,
+        checkpoint: tuple[Path, int] | None = None,
     ):
         nonlocal running, log_path
         if running:
@@ -2064,7 +2119,9 @@ def create_window(settings_path: Path = SETTINGS):
                                 )
                                 scenario = random_map.generate_map(seed, size, abundance, players, template)
                                 random_map.prepare_assets(base, standard_assets, scenario)
-                            resolved = build_plan(selected, "game", config_path, standard_assets)
+                            resolved = build_plan(
+                                selected, "game", config_path, standard_assets, checkpoint=checkpoint,
+                            )
                             code = run_plan(resolved, emit, stop, publish)
             except (OSError, ValueError, KeyError) as error:
                 events.put(("text", f"\n启动失败:{error}\n"))

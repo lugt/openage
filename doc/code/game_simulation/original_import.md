@@ -41,3 +41,51 @@ Unnamed triggers do not yield a state byte through the name-based reader.
 
 A playable conversion needs a verified active-object roster and references resolved against that roster.
 See the [native save schema](save_container.md) for the record types accepted by the checkpoint loader.
+
+## Import contract
+
+The [implementation plan](original_import_plan.md) tracks task ownership boundaries, dependencies and milestone gates.
+The first playable milestone targets the Wallace mission 1 DE 68.0 single-player sample and the controlled gathering case below.
+Barbarossa DE 68.9 is a separate layout verification target.
+Any other edition, save version or game mode requires its own evidence before it is declared playable.
+The [Conquerors MGX specification](https://github.com/stefan-kolb/aoc-mgx-format) describes source IDs and recorded inputs.
+Derive DE save offsets and record lengths from DE evidence.
+
+1. Decode the source snapshot into a version-specific representation with provenance.
+   Every gameplay record carries its source save version and decoded byte offset.
+   Object records preserve seat, instance ID, definition ID, lifecycle state and typed references.
+   The roster parser consumes each enclosing list through its terminator before marking its records verified.
+2. Bind the snapshot to the converted scenario revision, player setup and entity definitions.
+   Keep source identities through binding and resolve references after allocating all native entities.
+   Preserve object class, ownership, resources and task order as separate fields.
+3. Translate validated state into native save records and restore it through the existing OASAVE loader.
+   Rebase deadlines against the restored simulation clock and preserve queue order, progress and costs already paid.
+   Require explicit evidence for fields that change subsequent simulation.
+4. Surface unsupported layouts, unresolved required references and unsupported runtime state with the source version, record location and reason when available.
+   Publish an OASAVE only after validation and successful conversion.
+   Use the same conversion entry point for CLI and launcher integration.
+
+The representation above is a semantic contract.
+The source parser and native writer own their respective byte layouts.
+The existing inspector remains the entry point for examination of partial or candidate data.
+
+## Acceptance cases
+
+Record each source save's SHA-256, game build, map, seat, game time, input sequence and observation precision.
+Keep expected values from an original-game observation or hand-authored fixture separate from inspector output.
+Compare native IDs through the source-to-native identity mapping.
+Report a case as pending while its expected observations are missing.
+
+| Case | Controlled observation | Pass condition |
+| --- | --- | --- |
+| Object prefix | Hand-authored two-seat fixture with a projectile and two units | Exact counts, owner, instance, type, health and coordinates; duplicate instance IDs across seats receive no placement binding. |
+| Live roster | Small original scenario with known units, one garrisoned unit and a removed object | Exact per-seat inventory and lifecycle states, correct carrier, zero missing required references and every list terminator consumed at its expected boundary. |
+| Gather | One worker carrying C wood, stock W, no other income or spending; save immediately before delivery | Same worker, cargo and depot on load; first delivery changes stock to W+C and clears cargo exactly once. |
+| Paid production | Two distinguishable jobs, first partly complete; record paid stock and observe both completions | Same initial stock, queue and order; each unit appears once, with no second debit. |
+| Trigger | Save immediately before and after a one-shot reward | First save grants the recorded reward once; second save preserves it across reload without granting it again. |
+| AI | Save during a known scripted timer with a pending order and repeat the original continuation | Restore the observable goal, actor, target and order sequence; compare the next decision at the precision established by the original runs. |
+
+Compare the paused state first, then the state immediately before and after each observed event.
+Use simulation time from each game and record a timing tolerance before the run based on the source clock resolution.
+A seconds-only observation can establish ordering and a time interval; millisecond parity requires a finer reference.
+Repeat passing cases after saving the imported world as OASAVE and loading it in a fresh process.
