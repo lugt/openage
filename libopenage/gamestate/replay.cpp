@@ -42,7 +42,9 @@ module;
 #include "gamestate/player.h"
 #include "gamestate/save_load.h"
 #include "gamestate/simulation.h"
+#include "scenario/mission_pack.h"
 #include "scenario/static_occupancy_grid.h"
+#include "scenario/trigger/trigger_runtime.h"
 #include "testing/testing.h"
 #include "time/time_loop.h"
 #include "util/fslike/directory.h"
@@ -286,7 +288,7 @@ std::string encode(const Recording &recording) {
 	};
 	if (not recording.initial_snapshot.empty()) {
 		ENSURE(recording.ai.empty() and recording.initial_snapshot.starts_with(save_container::magic),
-		       "Replay initial state requires a binary save without active AI");
+		       "Replay initial state requires a binary save and cannot include separate AI profiles");
 		sections.push_back({"INIT", recording.initial_snapshot});
 	}
 	return save_container::encode(sections, magic);
@@ -548,6 +550,94 @@ export void takeover() {
 		const auto save_path = recordings.filePath(QStringLiteral("branch.oasave")).toStdString();
 		std::string save_error;
 		TESTEQUALS(GameSaveManager::save_to_file(*snapshot, save_path, &save_error), true);
+		{
+			const auto [resume, resume_actor, resume_option, resume_duration] = start(Mode::Live);
+			resume->initialize_from_save(save_path, 1, replacement);
+			TESTEQUALS(resume->replay_player(), player_id_t{1});
+			TESTEQUALS(resume->has_ai(), true);
+			TESTEQUALS(resume->get_economy_handler()->checkpoint().jobs.size(), 1u);
+			const auto ai_state = resume->ai_snapshot(zero);
+			TESTEQUALS(ai_state.contains("AI_STATE player=0"), true);
+			TESTEQUALS(ai_state.contains("AI_STATE player=1"), false);
+		}
+		{
+			const auto active_save = recordings.filePath(QStringLiteral("active-ai.oasave")).toStdString();
+			const auto [source, source_actor, source_option, source_duration] = start(Mode::Live);
+			source->initialize_from_save(save_path, 1, R"({"players":[{"player":0,"strategy":"baseline",
+				"workers":4,"army":0,"construction":false,"research":false,"scouting":false,"defense":false}]})");
+			const auto source_state = source->get_game()->get_state();
+			const auto source_loop = source->get_event_loop();
+			const auto spawn = [&](const std::string &definition, const coord::phys3 &point) {
+				auto entity = source->get_entity_factory()->add_game_entity(source_loop, source_state, 0, definition, false);
+				entity->try_get_component_as<component::Position>(component::component_t::POSITION)->set_position(zero, point);
+				entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP)->set_owner(zero, 0);
+				source_state->add_game_entity(entity);
+				return entity;
+			};
+			const auto worker = spawn("de2_base.data.game_entity.generic.villager.villager.Villager", {14, 14, 0});
+			const auto producer = spawn("de2_base.data.game_entity.generic.town_center.town_center.TownCenter", {23, 15, 0});
+			producer->try_get_component_as<component::Build>(component::component_t::BUILD)->set_progress(100);
+			const auto foundation = spawn("de2_base.data.game_entity.generic.house.house.House", {15, 15, 0});
+			const auto build = foundation->try_get_component_as<component::Build>(component::component_t::BUILD);
+			build->set_progress(25);
+			build->exact_progress = 25.5;
+			build->build_seconds = 6.0;
+			build->schedule_gen = 1;
+			worker->construction_order = 1;
+			worker->building_site = foundation->get_id();
+			build->assignments.emplace(worker->get_id(), worker->construction_order);
+			build->active_builders.insert(worker->get_id());
+			source_loop->create_event("game.construction", source->get_commander(), source_state, time::time_t{1},
+			                          {{"entity_id", foundation->get_id()}, {"gen", uint64_t{1}}});
+			const auto checkpoint_at = time::time_t::from_double(0.5);
+			source_loop->reach_time(checkpoint_at, source_state);
+			TESTEQUALS(GameSaveManager::save_to_file(*source, active_save, &save_error), true);
+			const auto [loaded, loaded_actor, loaded_option, loaded_duration] = start(Mode::Live);
+			loaded->initialize_from_save(active_save, 1);
+			TESTEQUALS(loaded->has_ai(), true);
+			TESTEQUALS(GameSaveManager::load_from_file(*loaded, active_save, &save_error), true);
+			TESTEQUALS(loaded->has_ai(), true);
+			const auto loaded_state = loaded->get_game()->get_state();
+			const auto loaded_loop = loaded->get_event_loop();
+			auto setup_trigger = [](const auto &loop, const auto &state) {
+				auto runtime = std::make_shared<::openage::scenario::trigger::TriggerRuntime>(loop, state);
+				runtime->register_handlers();
+				gamestate::MissionTriggerDefinition definition;
+				definition.trigger_id = "checkpoint.delay";
+				definition.delay = 3.0;
+				const auto trigger = runtime->add_trigger(definition);
+				return std::pair{runtime, trigger};
+			};
+			const auto [original_trigger, original_id] = setup_trigger(source_loop, source_state);
+			const auto [restored_trigger, restored_id] = setup_trigger(loaded_loop, loaded_state);
+			original_trigger->evaluate_trigger(original_id, checkpoint_at);
+			restored_trigger->load_checkpoint(original_trigger->save_checkpoint(), -checkpoint_at);
+			TESTEQUALS(restored_trigger->trigger(restored_id)->state() == ::openage::scenario::trigger::TriggerState::WAITING_DELAY, true);
+			const auto at = time::time_t{2};
+			source_loop->reach_time(at, source_state);
+			loaded_loop->reach_time(at - checkpoint_at, loaded_state);
+			TESTEQUALS(loaded_state->match_time(at - checkpoint_at).get_raw_value(), source_state->match_time(at).get_raw_value());
+			const auto construction = [](const GameState &state) {
+				for (const auto &[id, entity] : state.get_game_entities()) {
+					const auto build = entity->try_get_component_as<component::Build>(component::component_t::BUILD);
+					if (build and build->is_under_construction()) {
+						return build->exact_progress;
+					}
+				}
+				return 0.0;
+			};
+			TESTEQUALS(construction(*source_state) > 25.5, true);
+			TESTEQUALS(construction(*loaded_state), construction(*source_state));
+			const auto source_jobs = source->get_economy_handler()->checkpoint().jobs;
+			const auto loaded_jobs = loaded->get_economy_handler()->checkpoint().jobs;
+			TESTEQUALS(source_jobs.size(), 2u);
+			TESTEQUALS(loaded_jobs.size(), source_jobs.size());
+			TESTEQUALS(loaded_state->get_player(0)->get_resource("de2_base.data.util.resource.types.Food"),
+			           source_state->get_player(0)->get_resource("de2_base.data.util.resource.types.Food"));
+			TESTEQUALS(restored_trigger->trigger(restored_id)->fire_count(), 0u);
+			loaded_loop->reach_time(time::time_t{3}, loaded_state);
+			TESTEQUALS(restored_trigger->trigger(restored_id)->fire_count(), 1u);
+		}
 		{
 			const auto seeded_path = recordings.filePath(QStringLiteral("seeded.oareplay")).toStdString();
 			const auto seeded_prefix = recordings.filePath(QStringLiteral("seeded-prefix.oareplay")).toStdString();

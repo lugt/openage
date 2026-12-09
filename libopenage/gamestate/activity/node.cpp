@@ -3,6 +3,7 @@
 #include "node.h"
 
 #include <ostream>
+#include <unordered_set>
 
 #include "error/error.h"
 #include "log/message.h"
@@ -48,6 +49,24 @@ const std::shared_ptr<Node> &Node::next(node_id_t id) const {
 	}
 
 	return this->outputs.at(id);
+}
+
+std::shared_ptr<Node> Node::find(const std::shared_ptr<Node> &start, node_id_t id) {
+	std::vector<std::shared_ptr<Node>> pending{start};
+	std::unordered_set<node_id_t> visited;
+	while (not pending.empty()) {
+		auto node = std::move(pending.back());
+		pending.pop_back();
+		if (node->get_id() == id) {
+			return node;
+		}
+		if (visited.insert(node->get_id()).second) {
+			for (const auto &[output_id, output] : node->outputs) {
+				pending.push_back(output);
+			}
+		}
+	}
+	return nullptr;
 }
 
 } // namespace openage::gamestate::activity

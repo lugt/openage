@@ -69,6 +69,9 @@ public:
 	 */
 	const std::shared_ptr<Node> &next(node_id_t id) const;
 
+	/** Find a node reachable from `start`, including the start node itself. */
+	static std::shared_ptr<Node> find(const std::shared_ptr<Node> &start, node_id_t id);
+
 protected:
 	/**
 	 * Output nodes.

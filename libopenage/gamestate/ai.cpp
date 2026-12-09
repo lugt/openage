@@ -6,6 +6,7 @@ module;
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -53,6 +54,7 @@ export module openage.gamestate.ai;
 import nyan;
 export import openage.gamestate.ai.types;
 import openage.gamestate.ai.telemetry;
+import openage.gamestate.ai.checkpoint;
 import openage.gamestate.ai.blackboard;
 import openage.gamestate.ai.commerce;
 import openage.gamestate.ai.mission;
@@ -512,6 +514,72 @@ public:
 		return this->settings.player;
 	}
 
+	std::string save_checkpoint(const openage::event::EventLoop &loop) {
+		std::vector<std::pair<time::time_t, std::string>> wakeups;
+		for (const auto &scheduled : loop.get_queue().get_event_queue().get_sorted_events()) {
+			if (scheduled->get_eventhandler().get() == this and not scheduled->get_entity().expired()) {
+				wakeups.emplace_back(scheduled->get_time(), scheduled->get_params().get("recorded", std::string{}));
+			}
+		}
+		auto plan = this->mission ? std::optional{this->mission->checkpoint_plan()} : std::nullopt;
+		CheckpointArchive<false> out;
+		out(this->settings, plan, this->random, this->budget, this->sequence,
+		    this->consecutive_idle, this->pending, this->lines, wakeups);
+		if (this->mission) {
+			this->mission->checkpoint(out);
+		}
+		this->policy->save_checkpoint(out);
+		return out.finish();
+	}
+
+	static std::pair<std::shared_ptr<Controller>, std::vector<std::pair<time::time_t, std::string>>> load_checkpoint(
+		std::string_view bytes, time::time_t shift, const GameState &game,
+		const std::map<entity_id_t, entity_id_t> &ids,
+		const std::shared_ptr<event::EconomyActionHandler> &production,
+		const std::shared_ptr<openage::scenario::trigger::TriggerRuntime> &triggers) {
+		CheckpointArchive<true> in{bytes, shift};
+		Profile settings;
+		std::optional<MissionPlan> plan;
+		in(settings, plan);
+		ENSURE(game.get_players().contains(settings.player) and not game.get_player(settings.player)->is_gaia
+		           and settings.actions_per_minute >= 1 and settings.actions_per_minute <= 600
+		           and settings.actions_per_second >= 1 and settings.actions_per_second <= 9
+		           and settings.reaction_ms >= 100 and settings.reaction_ms <= 60000
+		           and settings.max_orders >= 1 and settings.max_orders <= 100000,
+		       "Invalid saved AI profile");
+		std::set<entity_id_t> protected_units;
+		for (const auto unit : settings.protected_units) {
+			if (const auto found = ids.find(unit); found != ids.end()) {
+				protected_units.insert(found->second);
+			}
+		}
+		settings.protected_units = std::move(protected_units);
+		auto controller = std::make_shared<Controller>(std::move(settings), production, std::set<player_id_t>{},
+		                                               triggers, std::move(plan));
+		std::vector<std::pair<time::time_t, std::string>> wakeups;
+		in(controller->random, controller->budget, controller->sequence, controller->consecutive_idle,
+		   controller->pending, controller->lines, wakeups);
+		if (controller->mission) {
+			controller->mission->checkpoint(in);
+			controller->mission->remap_checkpoint(ids);
+		}
+		controller->policy->load_checkpoint(in, ids);
+		if (controller->pending) {
+			const auto remap = [&ids](entity_id_t id) {
+				const auto found = ids.find(id);
+				return found == ids.end() ? std::numeric_limits<entity_id_t>::max() : found->second;
+			};
+			auto &pending = *controller->pending;
+			pending.actor = remap(pending.actor);
+			pending.target = remap(pending.target);
+			for (auto &actor : pending.actors) {
+				actor = remap(actor);
+			}
+		}
+		in.finish();
+		return {std::move(controller), std::move(wakeups)};
+	}
+
 	std::string trace() const {
 		std::ostringstream out;
 		if (this->settings.strategy == StrategyKind::Baseline) {
@@ -578,7 +646,8 @@ std::vector<std::shared_ptr<openage::event::EventHandler>> configure(
 	const std::shared_ptr<GameState> &state,
 	const std::shared_ptr<event::EconomyActionHandler> &production,
 	std::shared_ptr<openage::scenario::trigger::TriggerRuntime> triggers = nullptr,
-	bool replacement = false) {
+	bool replacement = false,
+	std::optional<player_id_t> resumed_human = std::nullopt) {
 	const auto parsed = util::json::parse(json);
 	const auto &config = parsed.has("ai") ? parsed.at("ai") : parsed;
 	if (not config.is_object() or not config.at("players").is_array()) {
@@ -603,10 +672,18 @@ std::vector<std::shared_ptr<openage::event::EventHandler>> configure(
 			continue;
 		}
 		auto settings = parse_profile(entry);
+		if (resumed_human) {
+			if (settings.player == *resumed_human) {
+				continue;
+			}
+			ENSURE(not entry.has("mission"), "AI mission plans require live scenario instance bindings");
+		}
 		if (entry.has("protected_instances")) {
 			if (not entry.at("protected_instances").is_array()) {
 				throw Error{MSG(err) << "protected_instances must be an array"};
 			}
+			ENSURE(not resumed_human or entry.at("protected_instances").as_array().empty(),
+			       "AI protected instances require live scenario instance bindings");
 			for (const auto &name : entry.at("protected_instances").as_array()) {
 				const auto id = state->get_entity_id_by_instance(name.as_string());
 				if (not id) {
@@ -682,6 +759,67 @@ bool has_active_players(const std::vector<std::shared_ptr<openage::event::EventH
 	return std::ranges::any_of(controllers, [](const auto &handler) {
 		return std::static_pointer_cast<Controller>(handler)->active();
 	});
+}
+
+/** Encode controller state and queued wakeups at the settled event boundary. */
+std::string save_checkpoint(const std::vector<std::shared_ptr<openage::event::EventHandler>> &controllers,
+                            const openage::event::EventLoop &loop) {
+	std::vector<std::string> entries;
+	for (const auto &handler : controllers) {
+		const auto controller = std::static_pointer_cast<Controller>(handler);
+		if (controller->active()) {
+			entries.push_back(controller->save_checkpoint(loop));
+		}
+	}
+	if (entries.empty()) {
+		return {};
+	}
+	CheckpointArchive<false> out;
+	out(entries);
+	return out.finish();
+}
+
+/** Restore controllers against the loaded world before their next decisions are dispatched. */
+std::vector<std::shared_ptr<openage::event::EventHandler>> load_checkpoint(
+	std::string_view bytes, time::time_t shift, const std::map<entity_id_t, entity_id_t> &ids,
+	const std::shared_ptr<openage::event::EventLoop> &loop,
+	const std::shared_ptr<openage::event::EventEntity> &target,
+	const std::shared_ptr<GameState> &state,
+	const std::shared_ptr<event::EconomyActionHandler> &production,
+	const std::shared_ptr<openage::scenario::trigger::TriggerRuntime> &triggers) {
+	std::vector<std::string> entries;
+	if (not bytes.empty()) {
+		CheckpointArchive<true> in{bytes};
+		in(entries);
+		in.finish();
+	}
+	std::set<player_id_t> players;
+	std::vector<std::shared_ptr<openage::event::EventHandler>> controllers;
+	std::vector<std::vector<std::pair<time::time_t, std::string>>> wakeups;
+	for (const auto &entry : entries) {
+		auto [controller, scheduled] = Controller::load_checkpoint(entry, shift, *state, ids, production, triggers);
+		ENSURE(players.insert(controller->player_id()).second, "Duplicate AI checkpoint seat");
+		controllers.push_back(std::move(controller));
+		wakeups.push_back(std::move(scheduled));
+	}
+	for (size_t i = 0; i < controllers.size(); ++i) {
+		const auto controller = std::static_pointer_cast<Controller>(controllers[i]);
+		controller->set_computer_players(players);
+		loop->replace_event_handler(controller);
+		for (const auto &[at, recorded] : wakeups[i]) {
+			const auto params = recorded.empty() ? openage::event::EventHandler::param_map{} :
+			                                      openage::event::EventHandler::param_map{{"recorded", recorded}};
+			loop->create_event(controller, target, state, at, params);
+		}
+	}
+	return controllers;
+}
+
+/** Retire checkpoint predecessors while their already queued events drain. */
+void release_all(const std::vector<std::shared_ptr<openage::event::EventHandler>> &controllers) {
+	for (const auto &handler : controllers) {
+		std::static_pointer_cast<Controller>(handler)->release();
+	}
 }
 
 /** Attach new controllers at the branch point and retire their predecessors. */

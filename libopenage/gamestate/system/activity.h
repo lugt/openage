@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "event/eventhandler.h"
+#include "gamestate/activity/node.h"
 #include "gamestate/system/types.h"
 #include "time/time.h"
 
@@ -35,6 +36,14 @@ public:
 	                    const std::shared_ptr<openage::event::EventLoop> &loop,
 	                    const std::shared_ptr<openage::gamestate::GameState> &state,
 	                    const std::optional<openage::event::EventHandler::param_map> &ev_params = std::nullopt);
+
+	/** Restore a saved control-flow node and its waiting dependencies without running any tasks. */
+	static void restore(time::time_t now,
+	                    const std::shared_ptr<activity::Node> &node,
+	                    time::time_t primer_time,
+	                    const std::shared_ptr<GameEntity> &entity,
+	                    const std::shared_ptr<openage::event::EventLoop> &loop,
+	                    const std::shared_ptr<GameState> &state);
 
 private:
 	/**

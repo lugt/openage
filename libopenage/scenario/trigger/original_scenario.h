@@ -38,6 +38,31 @@ public:
     void complete_objective(TriggerId id);
     const util::json::Value &config() const { return this->config_; }
 
+	/** Transfer original trigger variables, activation times, and script progress. */
+	template <typename Archive>
+	void checkpoint(Archive &ar, const std::map<gamestate::entity_id_t, gamestate::entity_id_t> &ids = {}) {
+		std::map<gamestate::player_id_t, std::set<int64_t>> technology{
+			this->researched_techs_.begin(), this->researched_techs_.end()};
+		std::set<TriggerId> scheduled{this->scheduled_at_time_.begin(), this->scheduled_at_time_.end()};
+		const std::lock_guard lock{this->input_mutex_};
+		ar(this->activated_, this->variables_, technology, this->ai_signals_, this->difficulty_,
+		   this->last_scheduled_at_, scheduled, this->selected_, this->created_, this->objective_text_, this->current_instruction_);
+		if constexpr (Archive::reading) {
+			this->researched_techs_ = {technology.begin(), technology.end()};
+			this->scheduled_at_time_ = {scheduled.begin(), scheduled.end()};
+			std::set<gamestate::entity_id_t> selected;
+			for (const auto old : this->selected_) {
+				if (const auto found = ids.find(old); found != ids.end()) {
+					selected.insert(found->second);
+				}
+			}
+			this->selected_ = std::move(selected);
+			this->camera_.reset();
+			this->capturable_indexed_ = false;
+			this->invalidate_owner_cache();
+		}
+	}
+
 private:
     struct DefinitionMeta {
         int64_t object_type{-1};

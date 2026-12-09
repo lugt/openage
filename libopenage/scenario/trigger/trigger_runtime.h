@@ -31,8 +31,10 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -178,6 +180,12 @@ public:
 	 * Number of registered triggers. Used by tests.
 	 */
 	size_t trigger_count() const { return this->triggers_.size(); }
+
+	/** Capture trigger progress, mission progress and scheduled evaluations. */
+	std::string save_checkpoint();
+	/** Restore the captured trigger runtime against the same scenario. */
+	void load_checkpoint(std::string_view bytes, openage::time::time_t shift,
+	                     const std::map<gamestate::entity_id_t, gamestate::entity_id_t> &ids = {});
 
 private:
 	/**

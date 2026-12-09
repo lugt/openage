@@ -91,6 +91,12 @@ std::vector<DependencyKey> EntityRemovedCondition::dependencies() const {
 		static_cast<uint64_t>(this->target_entity_id_)}};
 }
 
+void EntityRemovedCondition::rebind(const openage::gamestate::GameState &state) {
+	if (const auto id = state.get_entity_id_by_instance(this->target_scenario_object_id_)) {
+		this->target_entity_id_ = *id;
+	}
+}
+
 
 // ---------------------------------------------------------------------------
 // TimerElapsedCondition

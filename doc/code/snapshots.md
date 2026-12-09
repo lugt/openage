@@ -45,7 +45,7 @@ They include each producer's FIFO jobs, paid costs, reserved population, active 
 Loading remaps producers to the recreated entities and schedules completion events in saved order at the same offsets from the load point.
 Position and facing timelines restore their original keyframes, including frames after the save point and both sides of facing jumps.
 The loader requires the corresponding game setup to be initialized.
-If a removed producer still has paid jobs, wait until its pending completion processes the refunds before saving.
+Paid jobs on a removed producer remain pending until their saved completion returns the resources.
 
 Run `bin/run test testing::dynamic_dropoff_selection testing::replay_takeover` with converted assets to check native save time boundaries.
 The gathering and movement test compares uninterrupted and reloaded runs at every millisecond for ten simulation seconds, with additional samples immediately before, at, and after gather and movement events.

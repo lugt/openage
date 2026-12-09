@@ -27,6 +27,36 @@
 
 namespace openage::gamestate::system {
 
+namespace {
+
+void prime_events(const std::shared_ptr<activity::Node> &node,
+                  time::time_t at,
+                  const std::shared_ptr<component::Activity> &component,
+                  const std::shared_ptr<GameEntity> &entity,
+                  const std::shared_ptr<openage::event::EventLoop> &loop,
+                  const std::shared_ptr<GameState> &state) {
+	const auto gate = std::static_pointer_cast<activity::XorEventGate>(node);
+	component->set_primer_time(at);
+	for (const auto &[next, primer] : gate->get_primers()) {
+		component->add_event(primer(at, entity, loop, state, next));
+	}
+}
+
+} // namespace
+
+void Activity::restore(time::time_t now, const std::shared_ptr<activity::Node> &node, time::time_t primer_time,
+                       const std::shared_ptr<GameEntity> &entity,
+                       const std::shared_ptr<openage::event::EventLoop> &loop,
+                       const std::shared_ptr<GameState> &state) {
+	const auto component = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY);
+	ENSURE(component, "Saved activity has no matching component");
+	const bool event_gate = node->get_type() == activity::node_t::XOR_EVENT_GATE;
+	component->set_node(now, node);
+	if (event_gate) {
+		prime_events(node, primer_time, component, entity, loop, state);
+	}
+}
+
 
 void Activity::advance(const time::time_t &start_time,
                        const std::shared_ptr<gamestate::GameEntity> &entity,
@@ -105,16 +135,7 @@ void Activity::advance(const time::time_t &start_time,
 			current_node = node->next(next_id);
 		} break;
 		case activity::node_t::XOR_EVENT_GATE: {
-			auto node = std::static_pointer_cast<activity::XorEventGate>(current_node);
-			auto event_primers = node->get_primers();
-			for (auto &primer : event_primers) {
-				auto ev = primer.second(start_time + event_wait_time,
-				                        entity,
-				                        loop,
-				                        state,
-				                        primer.first);
-				activity_component->add_event(ev);
-			}
+			prime_events(current_node, start_time + event_wait_time, activity_component, entity, loop, state);
 
 			// exit and wait for event
 			event_wait_time = 0;

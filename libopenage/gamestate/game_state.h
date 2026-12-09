@@ -219,6 +219,10 @@ public:
 	/** Match-wide limit is applied to every producer, including human players. */
 	void set_population_limit(int64_t limit);
 	int64_t get_population_limit() const { return this->population_limit; }
+	/** Convert an event time to elapsed match time across save/load rebases. */
+	time::time_t match_time(time::time_t at) const { return at + this->match_time_offset; }
+	/** Keep elapsed match time when a restored event timeline starts at a different origin. */
+	void set_match_time_offset(time::time_t offset) { this->match_time_offset = offset; }
 	void update_player_economies(time::time_t at);
 	bool ensure_player_economies_updated(time::time_t at);
 	bool ensure_player_population_updated(time::time_t at);
@@ -338,6 +342,8 @@ public:
 	 * @return Map of PlacedEntity instance FQON -> entity ID.
 	 */
 	const std::unordered_map<nyan::fqon_t, entity_id_t> &get_named_entities() const;
+	/** Forget bootstrap instance bindings before restoring the saved bindings. */
+	void clear_named_entities();
 
 	/**
 	 * Get all game entities in the current game.
@@ -418,6 +424,7 @@ private:
 	 */
 	std::shared_ptr<Map> map;
 	int64_t population_limit = std::numeric_limits<int64_t>::max();
+	time::time_t match_time_offset{};
 	bool fog_of_war = false;
 	bool share_allied_vision = false;
 	bool reveal_map_cheat = false;

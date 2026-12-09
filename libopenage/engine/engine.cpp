@@ -175,9 +175,9 @@ void Engine::initialize_runtime(const std::string &ai_config, const std::string 
 		{
 			util::StartupTraceScope sim_trace{"engine.simulation_init"};
 			this->simulation->initialize();
-			this->simulation->initialize_replay(ai_config);
+			this->simulation->initialize_replay(load_save.empty() ? ai_config : std::string{});
 			if (not load_save.empty()) {
-				this->simulation->initialize_from_save(load_save, save_player);
+				this->simulation->initialize_from_save(load_save, save_player, ai_config);
 				log::log(INFO << "Loaded save " << load_save << " as player " << save_player);
 			}
 		}

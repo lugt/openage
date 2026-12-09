@@ -141,6 +141,9 @@ public:
 		return this->target_scenario_object_id_;
 	}
 
+	/** Update the dependency on a scenario instance recreated from a save. */
+	void rebind(const openage::gamestate::GameState &state);
+
 private:
 	std::string target_scenario_object_id_;
 	int64_t target_entity_id_{-1};   // -1 = unresolved
@@ -166,6 +169,11 @@ public:
 		openage::time::time_t at) const override;
 
 	std::vector<DependencyKey> dependencies() const override;
+
+	/** Read the absolute timer deadline for checkpoint serialization. */
+	openage::time::time_t deadline() const { return this->trigger_delay; }
+	/** Restore the deadline in the resumed event timeline. */
+	void restore_deadline(openage::time::time_t deadline) { this->trigger_delay = deadline; }
 
 private:
 	openage::time::time_t trigger_delay;

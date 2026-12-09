@@ -2,6 +2,7 @@
 
 #include "scenario/trigger/trigger_runtime.h"
 
+#include <map>
 #include <stdexcept>
 
 #include "event/event.h"
@@ -17,8 +18,102 @@
 #include "scenario/trigger/trigger_effect.h"
 #include "time/time.h"
 
+import openage.gamestate.ai.checkpoint;
+
 
 namespace openage::scenario::trigger {
+
+std::string TriggerRuntime::save_checkpoint() {
+	gamestate::ai::CheckpointArchive<false> out;
+	std::map<TriggerId, std::pair<TriggerState, uint32_t>> triggers;
+	std::map<TriggerId, std::map<size_t, time::time_t>> timers;
+	for (const auto &[id, instance] : this->triggers_) {
+		triggers.emplace(id, std::pair{instance->state(), instance->fire_count()});
+		const auto &conditions = instance->conditions();
+		for (size_t i = 0; i < conditions.size(); ++i) {
+			if (const auto timer = std::dynamic_pointer_cast<TimerElapsedCondition>(conditions[i])) {
+				timers[id].emplace(i, timer->deadline());
+			}
+		}
+	}
+	std::map<std::string, ObjectiveState> objectives;
+	for (const auto &id : this->mission_state_.registered_objectives()) {
+		objectives.emplace(id, this->mission_state_.objective_state(id));
+	}
+	std::vector<std::pair<time::time_t, TriggerId>> evaluations;
+	for (const auto &pending : this->loop_->get_queue().get_event_queue().get_sorted_events()) {
+		if (pending->get_entity().lock() == this->event_entity_ and pending->get_eventhandler()->id() == "trigger.evaluate") {
+			evaluations.emplace_back(pending->get_time(), pending->get_params().get("trigger_id", int64_t{}));
+		}
+	}
+	auto lifecycle = this->mission_state_.lifecycle();
+	auto victory = this->mission_state_.victory_reason();
+	auto defeat = this->mission_state_.defeat_reason();
+	auto instruction = this->mission_state_.instruction();
+	bool has_original = bool(this->original_);
+	out(triggers, timers, objectives, lifecycle, victory, defeat, instruction, evaluations, has_original);
+	if (this->original_) {
+		this->original_->checkpoint(out);
+	}
+	return out.finish();
+}
+
+void TriggerRuntime::load_checkpoint(std::string_view bytes, time::time_t shift,
+                                     const std::map<gamestate::entity_id_t, gamestate::entity_id_t> &ids) {
+	gamestate::ai::CheckpointArchive<true> in{bytes, shift};
+	std::map<TriggerId, std::pair<TriggerState, uint32_t>> triggers;
+	std::map<TriggerId, std::map<size_t, time::time_t>> timers;
+	std::map<std::string, ObjectiveState> objectives;
+	std::vector<std::pair<time::time_t, TriggerId>> evaluations;
+	MissionLifecycle lifecycle{};
+	std::string victory, defeat, instruction;
+	bool has_original = false;
+	in(triggers, timers, objectives, lifecycle, victory, defeat, instruction, evaluations, has_original);
+	ENSURE(triggers.size() == this->triggers_.size() and has_original == bool(this->original_)
+	           and lifecycle <= MissionLifecycle::DEFEAT, "Save trigger layout does not match current scenario");
+	for (const auto &[id, progress] : triggers) {
+		ENSURE(this->triggers_.contains(id) and progress.first <= TriggerState::COMPLETED,
+		       "Unknown trigger or state in save");
+	}
+	for (const auto &[at, id] : evaluations) {
+		ENSURE(at >= this->loop_->checkpoint_time() and triggers.contains(id), "Invalid saved trigger evaluation");
+	}
+	for (const auto &[id, deadlines] : timers) {
+		ENSURE(this->triggers_.contains(id), "Unknown trigger for saved timer");
+		const auto &conditions = this->triggers_.at(id)->conditions();
+		for (const auto &[index, deadline] : deadlines) {
+			ENSURE(index < conditions.size(), "Unknown saved timer condition");
+			const auto timer = std::dynamic_pointer_cast<TimerElapsedCondition>(conditions[index]);
+			ENSURE(timer, "Saved timer type does not match scenario");
+			timer->restore_deadline(deadline);
+		}
+	}
+	if (this->original_) {
+		this->original_->checkpoint(in, ids);
+	}
+	in.finish();
+	this->loop_->discard_target_events(this->event_entity_);
+	this->dependency_index_.clear();
+	for (const auto &[id, progress] : triggers) {
+		const auto &instance = this->triggers_.at(id);
+		instance->restore_progress(progress.first, progress.second);
+		for (const auto &condition : instance->conditions()) {
+			if (const auto removed = std::dynamic_pointer_cast<EntityRemovedCondition>(condition)) {
+				removed->rebind(*this->state_);
+			}
+		}
+		this->index_trigger_conditions(instance);
+	}
+	for (const auto &[id, objective] : objectives) {
+		ENSURE(objective <= ObjectiveState::COMPLETED, "Invalid saved objective state");
+		this->mission_state_.init_objective(id);
+		this->mission_state_.set_objective_state(id, objective);
+	}
+	this->mission_state_.restore_progress(lifecycle, std::move(victory), std::move(defeat), std::move(instruction));
+	for (const auto &[at, id] : evaluations) {
+		this->schedule_evaluation(id, at);
+	}
+}
 
 
 // ---------------------------------------------------------------------------

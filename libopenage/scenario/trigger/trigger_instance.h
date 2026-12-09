@@ -84,6 +84,11 @@ public:
 	const std::string &trigger_name() const { return this->definition_.trigger_id; }
 	TriggerState state() const { return this->state_; }
 	uint32_t fire_count() const { return this->fire_count_; }
+	/** Restore the trigger state machine without applying its effects. */
+	void restore_progress(TriggerState state, uint32_t count) {
+		this->state_ = state;
+		this->fire_count_ = count;
+	}
 	const TriggerDefinition &definition() const { return this->definition_; }
 	const std::vector<std::shared_ptr<TriggerCondition>> &conditions() const { return this->conditions_; }
 	const std::vector<std::shared_ptr<TriggerEffect>> &effects() const { return this->effects_; }

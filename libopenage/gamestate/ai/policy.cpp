@@ -38,6 +38,7 @@ module;
 export module openage.gamestate.ai.policy;
 
 import nyan;
+import openage.gamestate.ai.checkpoint;
 import openage.gamestate.ai.types;
 import openage.gamestate.ai.telemetry;
 import openage.gamestate.ai.blackboard;
@@ -157,6 +158,8 @@ public:
 	virtual std::optional<Order> choose(PolicyContext &ctx) = 0;
 	virtual void on_dispatch(const Order &order, const DispatchOutcome &outcome, time::time_t at) = 0;
 	virtual void on_order_committed(const Order &order, const GameState &game, time::time_t at) = 0;
+	virtual void save_checkpoint(CheckpointArchive<false> &ar) = 0;
+	virtual void load_checkpoint(CheckpointArchive<true> &ar, const std::map<entity_id_t, entity_id_t> &ids) = 0;
 	virtual time::time_t visibility_max_age() const { return time::time_t::zero(); }
 	virtual bool uses_adaptive_scheduling() const { return false; }
 	virtual int64_t next_idle_delay_ms(int consecutive_idle) const {
@@ -167,6 +170,17 @@ public:
 
 class BaselinePolicy final : public StrategyPolicy {
 public:
+	void save_checkpoint(CheckpointArchive<false> &ar) override { this->checkpoint(ar); }
+
+	void load_checkpoint(CheckpointArchive<true> &ar, const std::map<entity_id_t, entity_id_t> &ids) override {
+		this->checkpoint(ar);
+		remap_checkpoint_keys(this->cooldown, ids);
+		std::erase_if(this->gathering, [&ids](const auto &entry) { return not ids.contains(entry.second.first); });
+		for (auto &[worker, target] : this->gathering) {
+			target.first = ids.at(target.first);
+		}
+		remap_checkpoint_keys(this->gathering, ids);
+	}
 	std::string_view name() const override {
 		return "baseline";
 	}
@@ -718,6 +732,11 @@ public:
 	}
 
 private:
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->mission_scout_until, this->mission_scout_sector, this->cooldown,
+		   this->gathering, this->building_tiles, this->build_retry_at);
+	}
 	ActionAvailabilityCache avail_cache;
 	time::time_t last_cache_clear_at = time::time_t::zero();
 	time::time_t mission_scout_until = time::time_t::zero();
@@ -751,6 +770,15 @@ bool classic_age_unlocked(const GameState &game,
 
 class HdReferencePolicy final : public StrategyPolicy {
 public:
+	void save_checkpoint(CheckpointArchive<false> &ar) override { this->checkpoint(ar); }
+
+	void load_checkpoint(CheckpointArchive<true> &ar, const std::map<entity_id_t, entity_id_t> &ids) override {
+		this->checkpoint(ar);
+		remap_checkpoint_keys(this->cooldown, ids);
+		this->commerce.remap_checkpoint(ids);
+		this->gatherer.remap_checkpoint(ids);
+		this->force.remap_checkpoint(ids);
+	}
 	explicit HdReferencePolicy(const Profile &settings) :
 		operating_settings{settings} {}
 
@@ -1537,6 +1565,13 @@ private:
 				}
 				return entity.definition.ends_with(".Castle") and not option.subject.ends_with(".Petard");
 			});
+	}
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->bb, this->escrow, this->commerce, this->gatherer, this->builder, this->force,
+		   this->cooldown, this->train_rr_cursor, this->mission_tactical_active,
+		   this->last_slow_at, this->last_slow_stockpile, this->mission_scout_until, this->mission_scout_sector);
 	}
 
 	Profile operating_settings;

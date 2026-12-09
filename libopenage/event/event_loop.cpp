@@ -28,6 +28,29 @@ void EventLoop::add_event_handler(const std::shared_ptr<EventHandler> eventhandl
 	classstore.insert(std::make_pair(eventhandler->id(), eventhandler));
 }
 
+void EventLoop::replace_event_handler(const std::shared_ptr<EventHandler> &eventhandler) {
+	std::unique_lock lock{this->mutex};
+	this->classstore.insert_or_assign(eventhandler->id(), eventhandler);
+}
+
+void EventLoop::discard_target_events(const std::shared_ptr<EventEntity> &target) {
+	std::unique_lock lock{this->mutex};
+	for (const auto &scheduled : this->queue.get_event_queue().get_sorted_events()) {
+		if (scheduled->get_entity().lock() == target) {
+			this->queue.remove(scheduled);
+		}
+	}
+}
+
+void EventLoop::discard_handler_events(const std::string &handler) {
+	std::unique_lock lock{this->mutex};
+	for (const auto &scheduled : this->queue.get_event_queue().get_sorted_events()) {
+		if (scheduled->get_eventhandler()->id() == handler) {
+			this->queue.remove(scheduled);
+		}
+	}
+}
+
 
 std::shared_ptr<Event> EventLoop::create_event(const std::string name,
                                                const std::shared_ptr<EventEntity> target,

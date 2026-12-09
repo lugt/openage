@@ -34,6 +34,7 @@ export module openage.gamestate.ai.military;
 import nyan;
 import openage.gamestate.ai.types;
 import openage.gamestate.ai.blackboard;
+import openage.gamestate.ai.checkpoint;
 
 export namespace openage::gamestate::ai {
 
@@ -233,6 +234,17 @@ std::optional<Order> choose_home_frontier_scout(
 
 class ForceController {
 public:
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->state, this->state_entered_at, this->wave_peak_size, this->active_scout_id,
+		   this->scout_goal, this->scout_goal_until, this->scout_dir_x, this->scout_dir_y, this->dodge_cooldown);
+	}
+
+	void remap_checkpoint(const std::map<entity_id_t, entity_id_t> &ids) {
+		const auto scout = ids.find(this->active_scout_id);
+		this->active_scout_id = scout == ids.end() ? 0 : scout->second;
+		remap_checkpoint_keys(this->dodge_cooldown, ids);
+	}
 	static constexpr size_t MAX_SQUAD_BATCH = 12;
 
 	void update_state(const Blackboard &bb,

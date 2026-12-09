@@ -48,9 +48,11 @@ The save list uses the directory to read only `META`.
 | `VISI` | Explored tiles |
 | `ENTS` | Entity identity, sampled position, health, build progress and transport links |
 | `CURV` | Fixed-point position and facing keyframes in curve order |
-| `ECON` | Market prices, tribute ledger and trade routes |
+| `ECON` | Market prices, tribute ledger and trade routes with pending arrivals |
 | `PROD` | Production and research queues, paid costs and scheduled completions |
-| `ACTN` | Optional resource and gather state plus scheduled gather and movement events |
+| `ACTN` | Optional rally points, activity gates, wildlife state and scheduled steps for gathering, movement, construction, repairs, healing, combat and transport arrivals |
+| `AIST` | Controller profiles, pending orders and wakeups, decision memory, mission plans, and match limits and elapsed time |
+| `TRIG` | Trigger progress, scheduled evaluations, mission state, script variables and scenario entity bindings |
 
 Each section contains records up to the end of its payload.
 A record or field starts with a u16 ID, u16 flags and u32 payload length.
@@ -69,6 +71,13 @@ The order of repeated production records preserves queue and completion order.
 The optional `ACTN` section uses the shared string table and preserves carried resources, depletion, gather phases, movement waypoints, arrivals and path retries.
 Older saves still load and can animate the remaining position curves.
 Gather orders are recoverable only when the save contains their state and scheduled steps.
+`AIST` and `TRIG` are optional for backward compatibility and required for a reader to understand when present.
+Runtime checkpoints store their structured binary fields inside tagged records.
+`dump-save` and `pack-save` represent these fields in hexadecimal.
+The loader rebases pending event deadlines and remaps references to recreated entities.
+The loader restores activity nodes and primes their event gates again at the rebased deadlines.
+It also restores the wildlife controller's decision memory and next wakeup.
+The engine rebuilds live rendering state.
 
 ### Entity blocks
 

@@ -49,6 +49,15 @@ public:
 	 */
 	void add_event_handler(const std::shared_ptr<EventHandler> eventhandler);
 
+	/** Replace the registered handler for future submissions after restoring a checkpoint. */
+	void replace_event_handler(const std::shared_ptr<EventHandler> &eventhandler);
+
+	/** Discard queued invocations for a runtime whose pending work will be restored. */
+	void discard_target_events(const std::shared_ptr<EventEntity> &target);
+
+	/** Discard queued invocations of a handler whose work will be restored. */
+	void discard_handler_events(const std::string &handler);
+
 	/**
 	 * Add a new event to the queue using a registered event handler.
 	 *

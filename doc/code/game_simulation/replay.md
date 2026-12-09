@@ -18,8 +18,8 @@ A manual takeover uses the last processed batch and gives the selected human pre
 The replay panels close when the simulation switches to live control.
 Open an exported checkpoint with the in-game Save / Load menu or with `--load-save` on startup.
 Supply the replay's original scenario and player setup on startup.
-The snapshot serializes production queues but omits campaign trigger runtime and general pending events.
-Use in-memory takeover when the game has active AI or requires the entire pending event queue.
+The snapshot restores active computer players, campaign trigger progress and the supported pending event types.
+In-memory takeover preserves the entire live event queue.
 
 The **Match data** panel is available in live games and replays.
 It shows resource stockpiles, combat units, researched technologies, population and capacity, remaining health, completed building value, kills, losses, destroyed unit health and the game score.
@@ -50,7 +50,7 @@ The replay uses the [native save container layout](save_container.md) with the d
 
 The checkpoint is restored through the native save loader before the first replay batch, using the original scenario and modpacks for terrain and player setup.
 Recordings that start from a binary save use replay time zero at the checkpoint and preserve the exact input save bytes so entity-ID reconstruction is repeatable.
-These recordings require a checkpoint without active AI.
+Active AI in the embedded checkpoint resumes from its saved decision state.
 
 Strings have a u32 byte length followed by their UTF-8 bytes.
 The modpack list starts with a u32 count.

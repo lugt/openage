@@ -267,6 +267,9 @@ bool GameSimulation::initialize() {
 			if (auto original = this->trigger_runtime->original_scenario()) {
 				wildlife::start(this->event_loop, this->commander, this->game->get_state(), original->config());
 			}
+			else {
+				wildlife::start(this->event_loop, this->commander, this->game->get_state());
+			}
 		}
 
 		// P4.4F Task 3: register the simulation-level removal
@@ -422,10 +425,19 @@ void GameSimulation::initialize_replay(const std::string &ai_config) {
 	}
 }
 
-void GameSimulation::initialize_from_save(const std::string &path, player_id_t player) {
+void GameSimulation::initialize_from_save(const std::string &path, player_id_t player,
+	                                         const std::string &ai_config) {
+	ENSURE(ai_config.empty() or not this->records_replay(), "Recording from a save uses the controllers stored in the checkpoint");
 	std::string error;
 	auto *initial = this->records_replay() ? &this->replay->recording.initial_snapshot : nullptr;
 	ENSURE(GameSaveManager::load_for_play(*this, path, player, &error, initial), error);
+	if (not ai_config.empty() and not this->has_ai()) {
+		const auto state = this->game->get_state();
+		this->computer_players = ai::configure(ai_config, this->event_loop, this->commander,
+		                                      state, this->economy_handler, this->trigger_runtime, true, player);
+		ai::activate_replacements({}, this->computer_players, player, this->event_loop,
+		                          this->commander, state, this->event_loop->checkpoint_time());
+	}
 }
 
 void GameSimulation::export_replay(const std::string &path) const {
@@ -458,6 +470,26 @@ void GameSimulation::export_replay(const std::string &path) const {
 bool GameSimulation::has_ai() const {
 	return ai::has_active_players(this->computer_players)
 	    or (this->replay and not this->replay->playing and ai::has_active_players(this->replay->replacements));
+}
+
+std::string GameSimulation::save_ai_checkpoint() const {
+	auto controllers = this->computer_players;
+	if (this->replay and not this->replay->playing) {
+		controllers.insert(controllers.end(), this->replay->replacements.begin(), this->replay->replacements.end());
+	}
+	return ai::save_checkpoint(controllers, *this->event_loop);
+}
+
+void GameSimulation::load_ai_checkpoint(const std::string &bytes, time::time_t shift,
+                                        const std::map<entity_id_t, entity_id_t> &ids) {
+	auto controllers = ai::load_checkpoint(bytes, shift, ids, this->event_loop, this->commander,
+	                                      this->game->get_state(), this->economy_handler, this->trigger_runtime);
+	ai::release_all(this->computer_players);
+	this->computer_players = std::move(controllers);
+	if (this->replay and not this->replay->playing) {
+		ai::release_all(this->replay->replacements);
+		this->replay->replacements.clear();
+	}
 }
 
 bool GameSimulation::is_playing_replay() const {
@@ -556,14 +588,17 @@ void GameSimulation::configure_ai(const std::string &json) {
 }
 
 std::string GameSimulation::ai_snapshot(time::time_t at) const {
+	const auto lock = this->event_loop->lock_for_checkpoint();
 	return ai::snapshot(this->computer_players, *this->game->get_state(), at);
 }
 
 std::string GameSimulation::ai_trace() const {
+	const auto lock = this->event_loop->lock_for_checkpoint();
 	return ai::trace(this->computer_players);
 }
 
 std::string GameSimulation::ai_perf_report() const {
+	const auto lock = this->event_loop->lock_for_checkpoint();
 	if (this->replay and not this->is_playing_replay() and not this->replay->replacements.empty()) {
 		auto players = this->computer_players;
 		players.insert(players.end(), this->replay->replacements.begin(), this->replay->replacements.end());

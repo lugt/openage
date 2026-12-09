@@ -49,6 +49,11 @@ struct Stockpile {
 	int64_t gold = 0;
 	int64_t stone = 0;
 
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->food, this->wood, this->gold, this->stone);
+	}
+
 	bool fits(const Stockpile &need) const {
 		return this->food >= need.food and this->wood >= need.wood
 		   and this->gold >= need.gold and this->stone >= need.stone;
@@ -240,6 +245,12 @@ struct UnderAttackState {
 	time::time_t last_threat_at = time::time_t::zero();
 	coord::phys3 threat_pos{0, 0, 0};
 
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->trigger_radius_tiles, this->release_radius_tiles, this->cooldown_seconds,
+		   this->active, this->activated_at, this->last_threat_at, this->threat_pos);
+	}
+
 	bool update(bool has_threat, int64_t threat_dist_raw, const coord::phys3 &threat_point, time::time_t at) {
 		const int64_t trigger_raw = coord::phys_t::from_int(this->trigger_radius_tiles).get_raw_value();
 		const int64_t release_raw = coord::phys_t::from_int(this->release_radius_tiles).get_raw_value();
@@ -376,7 +387,15 @@ public:
 		Stockpile cost;
 		time::time_t created_at;
 		time::time_t expires_at;
+
+		template <typename Archive>
+		void checkpoint(Archive &ar) {
+			ar(this->tag, this->priority, this->cost, this->created_at, this->expires_at);
+		}
 	};
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) { ar(this->entries); }
 
 	void reserve(std::string tag, EscrowPriority priority, Stockpile cost, time::time_t now, time::time_t ttl) {
 		if (cost.food < 0 or cost.wood < 0 or cost.gold < 0 or cost.stone < 0) {
@@ -528,6 +547,12 @@ struct Blackboard {
 	std::vector<entity_id_t> unfinished_sites;
 	uint64_t last_structure_epoch = 0;
 	std::unordered_map<nyan::fqon_t, UnitRole> role_cache;
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->age, this->focus, this->hd_opening, this->under_attack,
+		   this->home_anchor, this->has_home, this->remembered_enemy_base);
+	}
 
 	bool is_feudal_raid() const {
 		return this->hd_opening == HdOpening::FeudalPressure

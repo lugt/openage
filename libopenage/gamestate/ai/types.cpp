@@ -104,6 +104,16 @@ struct Profile {
 	int64_t army = 12;
 	int64_t max_orders = 10000;
 	std::set<entity_id_t> protected_units;
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->player, this->strategy, this->difficulty, this->actions_per_minute,
+		   this->actions_per_second, this->reaction_ms, this->seed, this->economy, this->trade,
+		   this->tribute, this->resign, this->construction, this->military_buildings,
+		   this->economy_buildings, this->research, this->scouting, this->defense, this->attacks,
+		   this->retreat, this->dodge_projectiles, this->workers, this->army, this->max_orders,
+		   this->protected_units);
+	}
 };
 
 int64_t parse_int(const util::json::Value &value, const char *key, int64_t fallback) {
@@ -287,6 +297,18 @@ public:
 		return active_minute <= static_cast<size_t>(this->minute) and active_second <= this->second;
 	}
 
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->orders);
+		if constexpr (Archive::reading) {
+			ENSURE(this->orders.size() <= static_cast<size_t>(this->minute) and std::ranges::is_sorted(this->orders),
+			       "Invalid saved AI action budget");
+			for (auto &order : this->orders) {
+				ar.rebase_milliseconds(order);
+			}
+		}
+	}
+
 private:
 	int64_t min_spacing_ms() const {
 		return (60000 + this->minute - 1) / this->minute;
@@ -306,6 +328,12 @@ struct Order {
 	coord::phys3 destination{0, 0, 0};
 	player_id_t recipient = 0;
 	int64_t amount = 0;
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->kind, this->actor, this->actors, this->target, this->option, this->destination,
+		   this->recipient, this->amount);
+	}
 
 	bool is_player_order() const {
 		return this->kind == "TRIBUTE" or this->kind == "RESIGN"

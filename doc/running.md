@@ -107,6 +107,11 @@ Use `--load-save FILE.oasave` to continue from a save when starting the game.
 Pass the same scenario and player setup used to start the original game.
 For a game that started without a scenario, omit `--scenario`.
 Use `--save-player ID` to control another seat, with player 0 as the default.
+Active AI controllers resume from the saved state.
+Use `--ai-config profiles.json` with an AI-free save to start fresh AI controllers for the listed non-human seats.
+These profiles provide player settings only and retain the supported orders restored from the save.
+Fresh controllers loaded this way cannot use mission plans or protected instance names from their profiles.
+Recording from a save uses the controllers in the checkpoint.
 Use replay takeover to preserve pending simulation events in memory.
 Console commands, fog overrides, and opening another save from the in-game menu are disabled during recording and playback.
 

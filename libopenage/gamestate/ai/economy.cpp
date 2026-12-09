@@ -38,6 +38,7 @@ export module openage.gamestate.ai.economy;
 import nyan;
 import openage.gamestate.ai.types;
 import openage.gamestate.ai.blackboard;
+import openage.gamestate.ai.checkpoint;
 
 export namespace openage::gamestate::ai {
 
@@ -238,7 +239,21 @@ public:
 		entity_id_t spot_id = 0;
 		nyan::fqon_t resource;
 		coord::phys3 spot_pos{0, 0, 0};
+
+		template <typename Archive>
+		void checkpoint(Archive &ar) { ar(this->spot_id, this->resource, this->spot_pos); }
 	};
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) { ar(this->assignments); }
+
+	void remap_checkpoint(const std::map<entity_id_t, entity_id_t> &ids) {
+		std::erase_if(this->assignments, [&ids](const auto &entry) { return not ids.contains(entry.second.spot_id); });
+		for (auto &[worker, assignment] : this->assignments) {
+			assignment.spot_id = ids.at(assignment.spot_id);
+		}
+		remap_checkpoint_keys(this->assignments, ids);
+	}
 
 	void prune(const GameState &game, const WorldObservation &obs, time::time_t /* at */) {
 		const int64_t danger_raw = coord::phys_t{7}.get_raw_value();
@@ -671,7 +686,15 @@ public:
 		double rx = 1.5;
 		double ry = 1.5;
 		time::time_t expires_at = time::time_t::zero();
+
+		template <typename Archive>
+		void checkpoint(Archive &ar) { ar(this->x, this->y, this->rx, this->ry, this->expires_at); }
 	};
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->town_radius, this->scan_ring, this->scan_slot, this->failed_sites, this->pending_sites);
+	}
 
 	static BuildingSpec spec_for(std::string_view suffix, int64_t workers, bool pop_capped = false) {
 		if (suffix == ".House") {

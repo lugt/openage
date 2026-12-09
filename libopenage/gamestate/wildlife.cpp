@@ -5,21 +5,26 @@ module;
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "config.h"
 #include "cvar/cvar.h"
 #include "error/error.h"
+#include "event/event.h"
 #include "event/event_loop.h"
+#include "gamestate/activity/node.h"
 #include "gamestate/component/api/attack.h"
 #include "gamestate/component/api/build.h"
 #include "gamestate/component/api/gather.h"
 #include "gamestate/component/api/live.h"
 #include "gamestate/component/api/move.h"
+#include "gamestate/component/internal/activity.h"
 #include "gamestate/component/internal/command_queue.h"
 #include "gamestate/component/internal/commands/types.h"
 #include "gamestate/component/internal/ownership.h"
@@ -30,8 +35,10 @@ module;
 #include "gamestate/game.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/game_state.h"
+#include "gamestate/manager.h"
 #include "gamestate/map.h"
 #include "gamestate/player.h"
+#include "gamestate/save_load.h"
 #include "gamestate/simulation.h"
 #include "gamestate/system/idle.h"
 #include "gamestate/system/move.h"
@@ -43,6 +50,7 @@ module;
 export module openage.gamestate.wildlife;
 
 import nyan;
+import openage.gamestate.ai.checkpoint;
 
 namespace openage::gamestate::wildlife {
 namespace {
@@ -128,7 +136,7 @@ public:
 			const auto profile = this->profiles.find(entity->definition);
 			const bool is_sheep = entity->definition.find("Sheep") != std::string::npos
 			                   or entity->definition.ends_with("594");
-			if (profile != this->profiles.end() and profile->second.kind == "herdable" and is_sheep) {
+			if (is_sheep) {
 				herdables.push_back(entity);
 			}
 			if (game->get_player(pid)->is_gaia) {
@@ -136,14 +144,14 @@ public:
 					animals.emplace(id, entity);
 				}
 			}
-			else if (profile == this->profiles.end()) {
+			else if (profile == this->profiles.end() and not is_sheep) {
 				const auto point = position->get_positions().get(at);
 				people[cell(point)].push_back({id, point, entity->construct_ability.has_value(), pid});
 			}
 		}
 		// Convert herdable animals (e.g. sheep) when a friendly unit approaches, or
 		// when an enemy unit comes closer than any unit of the current owner.
-		const coord::phys_t convert_range{3};
+		const coord::phys_t convert_range{4};
 		const auto convert_range_sq = convert_range * convert_range;
 		for (const auto &sheep : herdables) {
 			const auto sheep_pos_comp = sheep->try_get_component_as<component::Position>(component_t::POSITION);
@@ -187,13 +195,18 @@ public:
 			if (best_other and (cur_is_gaia or not cur_best_dist or *best_other_dist < *cur_best_dist)) {
 				sheep_own->set_owner(at, best_other->owner);
 				system::Move::halt(sheep, game, at);
+				if (sheep->has_component(component_t::IDLE)) {
+					system::Idle::idle(sheep, at);
+				}
+				game->invalidate_visibility();
+				game->invalidate_economies();
 				game->emit_audio_cue("ui.animal_found", spoint, true, best_other->owner);
 				animals.erase(sheep->get_id());
 			}
 		}
 		std::erase_if(this->memory, [&](const auto &entry) { return not animals.contains(entry.first); });
 		// Bound pathfinding work while keeping scheduling independent of frame rate.
-		auto it = animals.upper_bound(this->cursor);
+		auto it = this->cursor ? animals.upper_bound(*this->cursor) : animals.begin();
 		for (size_t n = 0; n < std::min(size_t{16}, animals.size()); ++n) {
 			if (it == animals.end()) {
 				it = animals.begin();
@@ -285,6 +298,66 @@ public:
 		loop.create_event("game.wildlife", target, state, at + time::time_t::from_double(0.5));
 	}
 
+	std::string save(const GameState &game, time::time_t now, time::time_t due) const {
+		std::map<entity_id_t, SavedMemory> saved;
+		for (const auto &[id, entity] : game.get_game_entities()) {
+			if (entity->is_dead() or not this->profiles.contains(entity->definition)) {
+				continue;
+			}
+			const auto move = entity->try_get_component_as<component::Move>(component_t::MOVE);
+			const auto owner = entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
+			if (not move or not owner or not game.get_player(owner->get_owners().get(now))->is_gaia) {
+				continue;
+			}
+			const auto previous = this->memory.find(id);
+			auto memory = previous == this->memory.end() ? Memory{} : previous->second;
+			// Preserve the original RNG seed and the relationship to movement after entity ID remapping.
+			if (memory.seed == 0) {
+				memory.seed = id + 1;
+			}
+			saved.emplace(id, SavedMemory{memory, move->generation == memory.generation, entity->wildlife_predator});
+		}
+		ai::CheckpointArchive<false> archive;
+		uint64_t version = 1;
+		auto cursor = this->cursor;
+		archive(version, due, cursor, saved);
+		return archive.finish();
+	}
+
+	time::time_t load(std::string_view bytes, time::time_t shift, time::time_t now,
+	                  const std::map<entity_id_t, entity_id_t> &ids, const GameState &game) {
+		ai::CheckpointArchive<true> archive{bytes, shift};
+		uint64_t version = 0;
+		time::time_t due{0};
+		std::optional<entity_id_t> cursor;
+		std::map<entity_id_t, SavedMemory> saved;
+		archive(version);
+		ENSURE(version == 1, "Unsupported wildlife checkpoint version");
+		archive(due, cursor, saved);
+		archive.finish();
+		ENSURE(due >= now, "Wildlife checkpoint wakeup precedes snapshot time");
+
+		this->memory.clear();
+		this->cursor.reset();
+		if (cursor) {
+			const auto after = ids.upper_bound(*cursor);
+			if (after != ids.begin()) {
+				this->cursor = std::prev(after)->second;
+			}
+		}
+		for (auto &[id, record] : saved) {
+			const auto remapped = ids.find(id);
+			ENSURE(remapped != ids.end(), "Unknown entity in wildlife checkpoint");
+			const auto entity = game.get_game_entity(remapped->second);
+			const auto move = entity->try_get_component_as<component::Move>(component_t::MOVE);
+			ENSURE(move and this->profiles.contains(entity->definition), "Invalid entity in wildlife checkpoint");
+			record.memory.generation = move->generation + (record.owns_move ? 0 : 1);
+			this->memory.emplace(remapped->second, record.memory);
+			entity->wildlife_predator = record.predator;
+		}
+		return due;
+	}
+
 private:
 	struct Memory {
 		time::time_t next = time::time_t::zero();
@@ -292,6 +365,16 @@ private:
 		uint64_t seed = 0;
 		uint64_t generation = 0;
 		bool outside = false;
+	};
+	struct SavedMemory {
+		Memory memory;
+		bool owns_move = false;
+		bool predator = false;
+
+		template <typename Archive>
+		void checkpoint(Archive &archive) {
+			archive(memory.next, memory.flee_again, memory.seed, memory.outside, owns_move, predator);
+		}
 	};
 	uint64_t random(entity_id_t id, Memory &memory) {
 		if (memory.seed == 0) {
@@ -302,13 +385,58 @@ private:
 	}
 	std::map<std::string, Profile> profiles;
 	std::map<entity_id_t, Memory> memory;
-	entity_id_t cursor = 0;
+	std::optional<entity_id_t> cursor = entity_id_t{0};
 };
+
+std::shared_ptr<openage::event::Event> scheduled_wakeup(const openage::event::EventLoop &loop) {
+	for (const auto &event : loop.get_queue().get_event_queue().get_sorted_events()) {
+		if (event->get_eventhandler()->id() == "game.wildlife") {
+			return event;
+		}
+	}
+	return nullptr;
+}
 
 } // namespace
 } // namespace openage::gamestate::wildlife
 
 export namespace openage::gamestate::wildlife {
+
+/** Save the controller and its next wakeup at the simulation checkpoint. */
+std::string save_checkpoint(const openage::event::EventLoop &loop, const GameState &game, time::time_t now) {
+	const auto event = scheduled_wakeup(loop);
+	return event ? std::static_pointer_cast<Controller>(event->get_eventhandler())->save(game, now, event->get_time()) : std::string{};
+}
+
+/** Restore the scenario's wildlife controller with the loaded world and entity IDs. */
+void load_checkpoint(std::string_view bytes, time::time_t shift, time::time_t now,
+                     const std::map<entity_id_t, entity_id_t> &ids,
+                     const std::shared_ptr<openage::event::EventLoop> &loop, const std::shared_ptr<GameState> &game) {
+	const auto event = scheduled_wakeup(*loop);
+	ENSURE(event, "Wildlife checkpoint has no corresponding scenario controller");
+	const auto target = event->get_entity().lock();
+	ENSURE(target, "Wildlife checkpoint has no live event target");
+	const auto controller = std::static_pointer_cast<Controller>(event->get_eventhandler());
+	const auto due = controller->load(bytes, shift, now, ids, *game);
+	loop->discard_handler_events("game.wildlife");
+	loop->create_event(controller, target, game, due);
+}
+
+/** Start herdable capture without scenario-specific wildlife profiles (e.g. Standard Game). */
+void start(const std::shared_ptr<openage::event::EventLoop> &loop,
+           const std::shared_ptr<openage::event::EventEntity> &target,
+           const std::shared_ptr<GameState> &state) {
+	if (not state->get_map()) {
+		return;
+	}
+	const auto size = state->get_map()->get_size();
+	if (size[0] < 3 or size[1] < 3) {
+		return;
+	}
+	auto handler = std::make_shared<Controller>(std::map<std::string, Profile>{});
+	loop->add_event_handler(handler);
+	loop->create_event(handler, target, state, time::time_t::zero());
+}
 
 /** Start neutral wildlife independently of optional strategic computer players. */
 void start(const std::shared_ptr<openage::event::EventLoop> &loop,
@@ -331,15 +459,13 @@ void start(const std::shared_ptr<openage::event::EventLoop> &loop,
 		}
 		profiles.emplace(definition.at("fqon").as_string(), Profile{kind, coord::phys_t::from_double(speed), coord::phys_t::from_double(sight)});
 	}
-	if (not profiles.empty()) {
-		const auto size = state->get_map()->get_size();
-		if (size[0] < 3 or size[1] < 3) {
-			throw Error{MSG(err) << "Wildlife requires a map at least three tiles across"};
-		}
-		auto handler = std::make_shared<Controller>(std::move(profiles));
-		loop->add_event_handler(handler);
-		loop->create_event(handler, target, state, time::time_t::zero());
+	const auto size = state->get_map()->get_size();
+	if (size[0] < 3 or size[1] < 3) {
+		throw Error{MSG(err) << "Wildlife requires a map at least three tiles across"};
 	}
+	auto handler = std::make_shared<Controller>(std::move(profiles));
+	loop->add_event_handler(handler);
+	loop->create_event(handler, target, state, time::time_t::zero());
 }
 
 namespace tests {
@@ -410,6 +536,7 @@ void behavior() {
 	spawn(villager, 0, {7, 8, 0});
 	auto bird = spawn(original + "96", 1, {4, 15, 0});
 	auto sheep = spawn(original + "594", 1, {14, 15, 0});
+	auto standard_sheep = spawn("de2_base.data.game_entity.generic.sheep.sheep.Sheep", 1, {6, 8, 0});
 	auto cow = spawn(original + "705", 1, {14, 4, 0});
 	spawn(villager, 0, {15, 4, 0});
 	auto wolf = spawn(original + "126", 1, {2, 2, 0});
@@ -435,6 +562,9 @@ void behavior() {
 	};
 	TESTEQUALS(point_at(deer, time::time_t{1}).ne > coord::phys_t{8}, true);
 	TESTEQUALS(point_at(cow, time::time_t{1}).ne < coord::phys_t{14}, true);
+	// Standard-game sheep without scenario wildlife profiles must still convert to nearby player units.
+	TESTEQUALS(standard_sheep->try_get_component_as<component::Ownership>(component_t::OWNERSHIP)->get_owners().get(time::time_t{1}),
+	           player_id_t{0});
 	const auto attacking = wolf->try_get_component_as<component::Attack>(component_t::ATTACK);
 	TESTEQUALS(attacking->is_active(), true);
 	TESTEQUALS(attacking->get_target_id(), victim->get_id());
@@ -516,6 +646,86 @@ void behavior() {
 	TESTEQUALS(wood_before - game->get_player(0)->get_resource(wood), option->cost.at(wood));
 	loop->reach_time(time::time_t{720}, game);
 	TESTEQUALS(construction->get_progress(), 100);
+
+	const time::time_t walking_at{721};
+	const auto traveller = spawn(villager, 0, {11, 5, 0});
+	const auto activity = traveller->try_get_component_as<component::Activity>(component_t::ACTIVITY);
+	activity->init(walking_at);
+	traveller->get_manager()->run_activity_system(walking_at);
+	const auto destination = coord::tile{17, 5}.to_phys3_center();
+	loop->create_event("game.send_command", simulation->get_commander(), game, walking_at, {
+		{"type", component::command::command_t::MOVE},
+		{"entity_ids", std::vector<entity_id_t>{traveller->get_id()}},
+		{"target", destination},
+		{"issuer", player_id_t{0}},
+	});
+	const auto checkpoint_at = walking_at + time::time_t{1} / 8;
+	loop->reach_time(checkpoint_at, game);
+	const auto wait_at = activity->get_primer_time();
+	TESTEQUALS(wait_at > checkpoint_at, true);
+	const auto node_id = activity->get_node(checkpoint_at)->get_id();
+	const auto traveller_at_checkpoint = point_at(traveller, checkpoint_at);
+	const auto snapshot = GameSaveManager::serialize(*simulation);
+	TESTEQUALS(dump_save(snapshot).contains("WILDLIFE_STATE|"), true);
+	TESTEQUALS(dump_save(snapshot).contains("ACTIVITY_GATE|"), true);
+
+	std::vector<coord::phys3> uninterrupted;
+	const auto stride = time::time_t{1} / 4;
+	for (int sample = 0; sample <= 160; ++sample) {
+		const auto at = checkpoint_at + stride * sample;
+		loop->reach_time(at, game);
+		uninterrupted.push_back(point_at(bird, at));
+	}
+	const auto arrival_point = point_at(traveller, wait_at);
+	TESTEQUALS(arrival_point.ne > traveller_at_checkpoint.ne, true);
+	const auto next_node_id = activity->get_node(wait_at)->get_id();
+	TESTEQUALS(next_node_id != node_id, true);
+
+	const auto reload_at = loop->checkpoint_time();
+	std::string error;
+	if (not GameSaveManager::deserialize(*simulation, snapshot, &error)) {
+		TESTFAILMSG(error);
+	}
+	std::shared_ptr<GameEntity> loaded_bird;
+	std::shared_ptr<GameEntity> loaded_traveller;
+	for (const auto &[id, entity] : game->get_game_entities()) {
+		if (entity->definition == bird->definition) {
+			loaded_bird = entity;
+		}
+		if (entity->definition == villager and point_at(entity, reload_at) == traveller_at_checkpoint) {
+			loaded_traveller = entity;
+		}
+	}
+	TESTEQUALS(loaded_bird != nullptr and loaded_traveller != nullptr, true);
+	TESTEQUALS(loaded_bird->get_id() != bird->get_id(), true);
+	const auto loaded_activity = loaded_traveller->try_get_component_as<component::Activity>(component_t::ACTIVITY);
+	const auto restored_wait = wait_at + (reload_at - checkpoint_at);
+	TESTEQUALS(loaded_activity->get_primer_time(), restored_wait);
+	loop->reach_time(restored_wait - time::time_t::from_raw_value(1), game);
+	TESTEQUALS(loaded_activity->get_node(restored_wait - time::time_t::from_raw_value(1))->get_id(), node_id);
+	loop->reach_time(restored_wait, game);
+	TESTEQUALS(loaded_activity->get_node(restored_wait)->get_id(), next_node_id);
+	TESTEQUALS(point_at(loaded_traveller, restored_wait) == arrival_point, true);
+
+	// Earlier samples can be read from the restored position curve after reaching the activity deadline.
+	for (size_t sample = 0; sample < uninterrupted.size(); ++sample) {
+		const auto at = reload_at + stride * static_cast<int>(sample);
+		if (at >= restored_wait) {
+			loop->reach_time(at, game);
+		}
+		TESTEQUALS(point_at(loaded_bird, at) == uninterrupted[sample], true);
+	}
+
+	const auto next_command = loop->checkpoint_time() + stride;
+	loop->create_event("game.send_command", simulation->get_commander(), game, next_command, {
+		{"type", component::command::command_t::MOVE},
+		{"entity_ids", std::vector<entity_id_t>{loaded_traveller->get_id()}},
+		{"target", coord::tile{11, 5}.to_phys3_center()},
+		{"issuer", player_id_t{0}},
+	});
+	loop->reach_time(next_command, game);
+	TESTEQUALS(loaded_activity->get_node(next_command)->get_id(), node_id);
+	TESTEQUALS(loaded_activity->get_primer_time() > next_command, true);
 }
 
 } // namespace tests

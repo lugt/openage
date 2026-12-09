@@ -25,10 +25,12 @@ Optional `original_scenario.gameplay_metadata_version`, `command_categories` and
 Each `wildlife` object contains `kind` (`bird`, `prey`, `herdable` or `wolf`) and positive `speed`; the definition's existing `sight` supplies the detection range.
 Older packs without these optional fields keep their previous behavior until reconverted.
 The campaign launcher refreshes outdated converted missions from their cached parsed originals when available.
-Wildlife decisions are deterministic for an unchanged initial entity set; loading a save rebuilds their idle decisions rather than restoring an exact AI checkpoint.
+Native saves preserve the wildlife rotation cursor, random streams, cooldowns, flight state and the next controller wakeup.
+Older saves without wildlife records start with fresh decision memory.
 
 `bin/run test testing::wildlife_neighbors` checks spatial boundaries, sight limits, deterministic ties and villager filtering without assets.
 `bin/run test testing::wildlife_behavior` uses converted assets to check fleeing, flight out of and back into the map, neutral wolf combat, captured herdables and cancellable building repair without a renderer.
+It also compares uninterrupted and resumed bird trajectories and checks an activity gate on both sides of its restored deadline.
 `bin/run test -b testing::wildlife_spatial` measures index construction and 200 local queries across 14,053 synthetic people; it does not measure pathfinding or rendering.
 
 ### Strategic players
@@ -140,7 +142,9 @@ Operation traces contain exact raw simulation time, player, sequence, command ki
 The test runner recreates the initial world and schedules the recorded operations using the same AI event-handler identity and exact time, with live decisions disabled.
 It compares both the submitted operations and the sampled state byte-for-byte before accepting or updating a golden.
 This checks deterministic command replay, not a complete simulation checkpoint.
-Saving/loading with an active controller fails with an explicit diagnostic until pending AI/production events and stable runtime entity IDs can be restored; ordinary controller-free saves keep their existing behavior.
+An active controller is included in the native checkpoint with its next scheduled decisions, pending order, action budget, random state, policy memory and mission task progress.
+The loader remaps actor references and restores controllers before dispatch resumes.
+Observation and availability caches are rebuilt against the restored world.
 
 ### Campaign mission tasks
 
@@ -365,8 +369,7 @@ Wake modules for relevant events and reconsider strategy less frequently than im
 
 Save knowledge, last-seen observations, task ownership, reservations, RNG state, resolved profile, sequence, next decision times, delayed reactions, action tokens and recent action timestamps.
 The operation log alone is insufficient to resume decision-making.
-Do not claim full AI save/restore until production queues, pending events, stable entity IDs and scenario progress also restore correctly.
-The current live save codec recreates entities and is not yet a complete event-queue checkpoint; that is a prerequisite for an exact AI continuation test.
+See the [save container](save_container.md) for the events and runtime state included in a checkpoint.
 Controller-owned runtime IDs must either survive load or be explicitly remapped as part of a validated restore.
 
 Log compact decision reasons, proposed/accepted/rejected orders, resource reservations, population blockage, action-budget waits, candidate counts and module durations.

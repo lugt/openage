@@ -78,6 +78,10 @@ public:
 	 */
 	void add_event(const std::shared_ptr<openage::event::Event> &event);
 
+	/** Get or set the time given to the current event gate's primers. */
+	time::time_t get_primer_time() const;
+	void set_primer_time(time::time_t time);
+
 	/**
 	 * Cancel all scheduled events.
 	 *
@@ -105,6 +109,7 @@ private:
 	 * Scheduled events that are waited for to progress in the node graph.
 	 */
 	std::vector<std::shared_ptr<openage::event::Event>> scheduled_events;
+	time::time_t primer_time{time::TIME_MIN};
 };
 
 } // namespace component

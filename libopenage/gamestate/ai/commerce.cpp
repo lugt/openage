@@ -25,6 +25,7 @@ export module openage.gamestate.ai.commerce;
 
 import nyan;
 import openage.gamestate.ai.blackboard;
+import openage.gamestate.ai.checkpoint;
 import openage.gamestate.ai.types;
 import openage.gamestate.commerce;
 
@@ -58,6 +59,15 @@ CommercePolicy commerce_policy(StrategyKind strategy) {
 /** Plans affordable, visible commerce and sustained defeat through ordinary orders. */
 class CommercePlanner {
 public:
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->peak_workers, this->defeat_since, this->defeat_aid_sent, this->market_retry,
+		   this->tribute_retry, this->route_scan_at, this->route_retries);
+	}
+
+	void remap_checkpoint(const std::map<entity_id_t, entity_id_t> &ids) {
+		remap_checkpoint_keys(this->route_retries, ids);
+	}
 	std::optional<Order> choose_defeat_order(const GameState &game,
 	                                         const Blackboard &bb,
 	                                         const Profile &settings,
@@ -253,7 +263,7 @@ private:
 		const auto &threat = bb.threat;
 		const bool wiped_out = threat.own_workers == 0 and threat.own_military == 0 and active_enemy;
 		const bool overrun = bb.under_attack.active and threat.enemy_military >= 5 and threat.military_level <= -2;
-		const bool collapsing = at >= time::time_t{300} and this->peak_workers >= 6 and not supported
+		const bool collapsing = game.match_time(at) >= time::time_t{300} and this->peak_workers >= 6 and not supported
 		                     and bb.tc_count == 0 and threat.own_workers <= rules.resign_workers
 		                     and (overrun or wiped_out);
 		if (not collapsing) {

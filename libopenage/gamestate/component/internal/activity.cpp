@@ -40,11 +40,20 @@ void Activity::add_event(const std::shared_ptr<event::Event> &event) {
 	this->scheduled_events.push_back(event);
 }
 
+time::time_t Activity::get_primer_time() const {
+	return this->primer_time;
+}
+
+void Activity::set_primer_time(time::time_t time) {
+	this->primer_time = time;
+}
+
 void Activity::cancel_events(const time::time_t &time) {
 	for (auto &event : this->scheduled_events) {
 		event->cancel(time);
 	}
 	this->scheduled_events.clear();
+	this->primer_time = time::TIME_MIN;
 }
 
 } // namespace openage::gamestate::component

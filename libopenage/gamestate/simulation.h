@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <map>
+
 #include <atomic>
 #include <optional>
 #include <shared_mutex>
@@ -159,8 +161,8 @@ public:
 	                      const std::string &takeover_ai_config = {});
 	/** Prepare the recorded AI profiles and validate the replay seat. */
 	void initialize_replay(const std::string &ai_config);
-	/** Restore a standalone save before starting, retaining it as the origin when recording. */
-	void initialize_from_save(const std::string &path, player_id_t player);
+	/** Restore a standalone save, then optionally assign fresh AI to non-human seats. */
+	void initialize_from_save(const std::string &path, player_id_t player, const std::string &ai_config = {});
 	/** Write the replay through the last completed batch. An empty path uses the configured exit destination. */
 	void export_replay(const std::string &path = {}) const;
 	/** Submit a player order through the recording/playback boundary. */
@@ -186,6 +188,10 @@ public:
 	std::string ai_perf_report() const;
 	std::string ai_snapshot(time::time_t at) const;
 	bool has_ai() const;
+	/** Capture active computer players with their scheduled decision times. */
+	std::string save_ai_checkpoint() const;
+	/** Reinstall saved computer players against the restored entity ID mapping. */
+	void load_ai_checkpoint(const std::string &bytes, time::time_t shift, const std::map<entity_id_t, entity_id_t> &ids);
 
 
 	/**

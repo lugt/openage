@@ -72,6 +72,11 @@ struct AreaRect {
 	int64_t x2 = 0;
 	int64_t y2 = 0;
 
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->x1, this->y1, this->x2, this->y2);
+	}
+
 	bool contains(const coord::phys3 &pos) const {
 		const auto x = static_cast<int64_t>(std::floor(pos.ne.to_double()));
 		const auto y = static_cast<int64_t>(std::floor(pos.se.to_double()));
@@ -93,6 +98,12 @@ struct UnitLease {
 	std::string release_when_trigger;
 	std::string release_when_objective;
 	bool released = false;
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->instance_names, this->resolved_ids, this->release_when_trigger,
+		   this->release_when_objective, this->released);
+	}
 };
 
 struct MissionTask {
@@ -117,11 +128,25 @@ struct MissionTask {
 	int64_t count = 1;
 	Stockpile resources;
 	MissionTaskStatus status = MissionTaskStatus::Pending;
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->id, this->kind, this->open_when_trigger, this->open_when_objective,
+		   this->complete_when_trigger, this->complete_when_objective, this->area, this->area_bounds,
+		   this->target_names, this->target_ids, this->unit_scope, this->allowed_instance_names,
+		   this->allowed_unit_ids, this->min_units, this->engage_en_route, this->allow_economy,
+		   this->allow_scouting, this->subject_suffix, this->count, this->resources, this->status);
+	}
 };
 
 struct MissionPlan {
 	std::vector<UnitLease> leased_units;
 	std::vector<MissionTask> tasks;
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->leased_units, this->tasks);
+	}
 };
 
 struct MissionDirective {
@@ -139,6 +164,13 @@ struct MissionDirective {
 	int64_t min_units = 1;
 	bool engage_en_route = true;
 	bool tactical_ready = false;
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->has_active_task, this->task_id, this->kind, this->allow_economy, this->allow_scouting,
+		   this->area, this->area_bounds, this->resource_deficit, this->resource_targets,
+		   this->subject_suffix, this->target_count, this->min_units, this->engage_en_route, this->tactical_ready);
+	}
 };
 
 std::string_view mission_task_kind_name(MissionTaskKind kind) {
@@ -562,6 +594,40 @@ MissionPlan parse_mission_plan(const util::json::Value &value, const GameState *
 /** Coordinates campaign objective stages and script-to-AI unit ownership handoff. */
 class MissionDirector {
 public:
+	const MissionPlan &checkpoint_plan() const { return this->plan; }
+
+	template <typename Archive>
+	void checkpoint(Archive &ar) {
+		ar(this->leased_cache, this->dispatched_move_task, this->current);
+	}
+
+	void remap_checkpoint(const std::map<entity_id_t, entity_id_t> &ids) {
+		auto remap_set = [&ids](std::set<entity_id_t> &units) {
+			std::set<entity_id_t> restored;
+			for (const auto unit : units) {
+				const auto found = ids.find(unit);
+				if (found != ids.end()) {
+					restored.insert(found->second);
+				}
+			}
+			units = std::move(restored);
+		};
+		for (auto &lease : this->plan.leased_units) {
+			remap_set(lease.resolved_ids);
+		}
+		for (auto &task : this->plan.tasks) {
+			remap_set(task.allowed_unit_ids);
+			remap_set(task.target_ids);
+		}
+		remap_set(this->leased_cache);
+		std::map<entity_id_t, std::string> restored;
+		for (auto &[unit, task] : this->dispatched_move_task) {
+			if (const auto found = ids.find(unit); found != ids.end()) {
+				restored.emplace(found->second, std::move(task));
+			}
+		}
+		this->dispatched_move_task = std::move(restored);
+	}
 	static constexpr size_t MAX_SQUAD_BATCH = 12;
 
 	MissionDirector(player_id_t player_id, MissionPlan plan) :

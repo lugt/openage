@@ -69,6 +69,15 @@ enum class MissionLifecycle : uint8_t {
 
 class MissionState {
 public:
+	/** Apply saved objective and mission state without replaying victory or defeat. */
+	void restore_progress(MissionLifecycle lifecycle, std::string victory, std::string defeat, std::string instruction) {
+		this->lifecycle_ = lifecycle;
+		this->victory_reason_ = std::move(victory);
+		this->defeat_reason_ = std::move(defeat);
+		this->instruction_ = std::move(instruction);
+		this->notify_progress();
+	}
+
 	MissionState() = default;
 	~MissionState() = default;
 

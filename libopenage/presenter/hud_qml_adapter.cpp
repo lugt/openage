@@ -700,7 +700,7 @@ QString HudQmlAdapter::defaultSaveName() const {
 	const auto lock = loop->lock_for_checkpoint();
 	const auto &players = game->get_state()->get_players();
 	const auto seats = std::ranges::count_if(players, [](const auto &entry) { return not entry.second->is_gaia; });
-	const auto seconds = static_cast<qint64>(loop->checkpoint_time().to_double());
+	const auto seconds = static_cast<qint64>(game->get_state()->match_time(loop->checkpoint_time()).to_double());
 	return QStringLiteral("%1-%2p-%3-%4-%5")
 		.arg(safe_slot_name(scenario))
 		.arg(seats)

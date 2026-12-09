@@ -823,6 +823,10 @@ const std::unordered_map<nyan::fqon_t, entity_id_t> &GameState::get_named_entiti
 	return this->named_entities;
 }
 
+void GameState::clear_named_entities() {
+	this->named_entities.clear();
+}
+
 const std::unordered_map<entity_id_t, std::shared_ptr<GameEntity>> &GameState::get_game_entities() const {
 	return this->game_entities;
 }
