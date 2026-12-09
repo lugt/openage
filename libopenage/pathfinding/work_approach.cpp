@@ -6,6 +6,8 @@
 #include <cmath>
 #include <limits>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "coord/tile.h"
 #include "gamestate/game_entity.h"
@@ -310,7 +312,14 @@ std::vector<coord::phys3> plan_work_route(
 		return {};
 	}
 
-	auto segment_ok = [&](const coord::phys3 &a, const coord::phys3 &b) {
+	const double fx = from.ne.to_double();
+	const double fy = from.se.to_double();
+	const auto start_bounds = mover_bounds_at(fx, fy, mover);
+	const auto start_blockers = occupancy
+		? occupancy->query(worker.get_id(), start_bounds)
+		: std::vector<gamestate::entity_id_t>{};
+
+	auto segment_ok = [&](const coord::phys3 &a, const coord::phys3 &b, bool check_dynamic = true) {
 		const double ax = a.ne.to_double();
 		const double ay = a.se.to_double();
 		const double bx = b.ne.to_double();
@@ -325,14 +334,26 @@ std::vector<coord::phys3> plan_work_route(
 				return false;
 			}
 		}
-		if (occupancy and not occupancy->can_occupy(worker.get_id(), ::openage::scenario::swept_aabb(ba, bb))) {
-			return false;
+		if (check_dynamic and occupancy) {
+			if (a == from and not start_blockers.empty()) {
+				// Allow stepping out of an initial overlap into any clear destination.
+				if (not occupancy->can_occupy(worker.get_id(), bb)) {
+					return false;
+				}
+				const auto swept_blockers = occupancy->query(worker.get_id(), ::openage::scenario::swept_aabb(ba, bb));
+				for (const auto bid : swept_blockers) {
+					if (std::ranges::find(start_blockers, bid) == start_blockers.end()) {
+						return false;
+					}
+				}
+				return true;
+			}
+			if (not occupancy->can_occupy(worker.get_id(), ::openage::scenario::swept_aabb(ba, bb))) {
+				return false;
+			}
 		}
 		return true;
 	};
-
-	const double fx = from.ne.to_double();
-	const double fy = from.se.to_double();
 	const double tx = target_pos.ne.to_double();
 	const double ty = target_pos.se.to_double();
 	const double front_vx = fx - tx;
@@ -404,13 +425,38 @@ std::vector<coord::phys3> plan_work_route(
 	std::vector<coord::phys3> best_route;
 	double best_score = std::numeric_limits<double>::infinity();
 
+	auto build_route = [&](const std::vector<CellPosition> &waypoints,
+	                       const coord::phys3 &slot_pos,
+	                       bool check_dynamic) {
+		std::vector<coord::phys3> raw;
+		raw.reserve(waypoints.size() + 2);
+		raw.push_back(from);
+		const size_t first_interior = (from.to_tile().ne == start_cell->x and from.to_tile().se == start_cell->y) ? 1 : 0;
+		for (size_t i = first_interior; i + 1 < waypoints.size(); ++i) {
+			const auto &c = waypoints[i];
+			raw.push_back(coord::tile{static_cast<coord::tile_t>(c.x), static_cast<coord::tile_t>(c.y)}.to_phys3_center());
+		}
+		if (raw.back() != slot_pos) {
+			raw.push_back(slot_pos);
+		}
+		return nav->smooth_path(raw, mover, [&](const coord::phys3 &a, const coord::phys3 &b) {
+			return segment_ok(a, b, check_dynamic);
+		});
+	};
+
+	// Cache A* results per unique entry cell so multiple flush slots sharing
+	// the same tile never trigger redundant full-map searches.
+	std::unordered_map<CellPosition, NavigationService::Path, gamestate::scenario::CellHash> dynamic_cache;
+	constexpr size_t MAX_DYNAMIC_PROBES = 12;
+	size_t dynamic_probes = 0;
+
 	for (const auto &cand : candidates) {
 		if (cand.euclid + cand.penalty >= best_score - 1e-6) {
 			break;
 		}
 		const double sx = cand.pos.ne.to_double();
 		const double sy = cand.pos.se.to_double();
-		if (nav->has_line_of_sight(fx, fy, sx, sy, mover) and segment_ok(from, cand.pos)) {
+		if (nav->has_line_of_sight(fx, fy, sx, sy, mover) and segment_ok(from, cand.pos, true)) {
 			best_score = cand.euclid + cand.penalty;
 			best_route = {from};
 			if (from != cand.pos) {
@@ -418,34 +464,68 @@ std::vector<coord::phys3> plan_work_route(
 			}
 			continue;
 		}
-		const auto path = nav->request_path(*start_cell, cand.entry_cell, mover,
-		                                    [&](CellPosition a, CellPosition b) {
-			const auto pa = a == *start_cell ? from : coord::tile{a.x, a.y}.to_phys3_center();
-			const auto pb = coord::tile{b.x, b.y}.to_phys3_center();
-			return segment_ok(pa, pb);
-		});
-		if (path.result == GridAStarPathfinder::Result::START_BLOCKED) {
-			return {};
+		// Skip dynamic A* when the entry cell center is occupied by another unit;
+		// searching the whole map cannot enter an occupied target cell.
+		if (occupancy and cand.entry_cell != *start_cell) {
+			const auto entry_bounds = mover_bounds_at(cand.entry_cell.x + 0.5, cand.entry_cell.y + 0.5, mover);
+			if (not occupancy->can_occupy(worker.get_id(), entry_bounds)) {
+				continue;
+			}
 		}
+		auto cached = dynamic_cache.find(cand.entry_cell);
+		if (cached == dynamic_cache.end()) {
+			if (dynamic_probes >= MAX_DYNAMIC_PROBES) {
+				continue;
+			}
+			++dynamic_probes;
+			auto path = nav->request_path(*start_cell, cand.entry_cell, mover,
+			                              [&](CellPosition a, CellPosition b) {
+				const auto pa = a == *start_cell ? from : coord::tile{a.x, a.y}.to_phys3_center();
+				const auto pb = coord::tile{b.x, b.y}.to_phys3_center();
+				return segment_ok(pa, pb, true);
+			});
+			if (path.result == GridAStarPathfinder::Result::START_BLOCKED) {
+				return {};
+			}
+			cached = dynamic_cache.emplace(cand.entry_cell, std::move(path)).first;
+		}
+		const auto &path = cached->second;
 		if (path.result != GridAStarPathfinder::Result::PATH_FOUND or path.waypoints.empty()) {
 			continue;
 		}
-		std::vector<coord::phys3> raw;
-		raw.reserve(path.waypoints.size() + 2);
-		raw.push_back(from);
-		const size_t first_interior = (from.to_tile().ne == start_cell->x and from.to_tile().se == start_cell->y) ? 1 : 0;
-		for (size_t i = first_interior; i + 1 < path.waypoints.size(); ++i) {
-			const auto &c = path.waypoints[i];
-			raw.push_back(coord::tile{static_cast<coord::tile_t>(c.x), static_cast<coord::tile_t>(c.y)}.to_phys3_center());
-		}
-		if (raw.back() != cand.pos) {
-			raw.push_back(cand.pos);
-		}
-		auto smoothed = nav->smooth_path(raw, mover, segment_ok);
+		auto smoothed = build_route(path.waypoints, cand.pos, true);
 		const double score = polyline_length(smoothed) + cand.penalty;
 		if (score < best_score) {
 			best_score = score;
 			best_route = std::move(smoothed);
+		}
+	}
+
+	// If temporary dynamic congestion blocked every dynamic-constrained route,
+	// fall back to static pathing for the closest reachable entry cell so the
+	// worker can advance until Move::move_along_path clamps safely.
+	if (best_route.empty() and occupancy) {
+		std::unordered_set<CellPosition, gamestate::scenario::CellHash> tried_static;
+		constexpr size_t MAX_STATIC_PROBES = 4;
+		for (const auto &cand : candidates) {
+			if (tried_static.size() >= MAX_STATIC_PROBES) {
+				break;
+			}
+			if (not tried_static.insert(cand.entry_cell).second) {
+				continue;
+			}
+			const auto path = nav->request_path(*start_cell, cand.entry_cell, mover,
+			                                    [&](CellPosition a, CellPosition b) {
+				const auto pa = a == *start_cell ? from : coord::tile{a.x, a.y}.to_phys3_center();
+				const auto pb = coord::tile{b.x, b.y}.to_phys3_center();
+				return segment_ok(pa, pb, false);
+			});
+			if (path.result == GridAStarPathfinder::Result::START_BLOCKED) {
+				return {};
+			}
+			if (path.result == GridAStarPathfinder::Result::PATH_FOUND and not path.waypoints.empty()) {
+				return build_route(path.waypoints, cand.pos, false);
+			}
 		}
 	}
 	return best_route;

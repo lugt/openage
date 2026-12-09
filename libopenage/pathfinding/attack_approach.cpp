@@ -99,11 +99,23 @@ AttackApproachResult find_attack_approach(
 	const auto start_tile = attacker_pos.to_tile();
 	const CellPosition start{static_cast<int>(start_tile.ne), static_cast<int>(start_tile.se)};
 	const auto occupancy = state->get_map()->get_dynamic_occupancy();
+	const auto start_blockers = occupancy
+		? occupancy->query(attacker_id, footprint_at(*attacker, attacker_pos).bounds())
+		: std::vector<gamestate::entity_id_t>{};
 	auto can_traverse = [&](const coord::phys3 &from, const coord::phys3 &to) {
+		const auto to_bounds = footprint_at(*attacker, to).bounds();
 		const auto swept = ::openage::scenario::swept_aabb(
-			footprint_at(*attacker, from).bounds(), footprint_at(*attacker, to).bounds());
-		return not swept.overlaps(target_bounds)
-		    and (not occupancy or occupancy->can_occupy(attacker_id, swept));
+			footprint_at(*attacker, from).bounds(), to_bounds);
+		if (swept.overlaps(target_bounds)) {
+			return false;
+		}
+		if (occupancy) {
+			if (from == attacker_pos and not start_blockers.empty()) {
+				return occupancy->can_occupy(attacker_id, to_bounds);
+			}
+			return occupancy->can_occupy(attacker_id, swept);
+		}
+		return true;
 	};
 	auto can_step = [&](CellPosition from, CellPosition to) {
 		return can_traverse(from == start ? attacker_pos : cell_center(from), cell_center(to));
