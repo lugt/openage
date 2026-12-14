@@ -1,4 +1,4 @@
-// Copyright 2021-2023 the openage authors. See copying.md for legal info.
+// Copyright 2021-2026 the openage authors. See copying.md for legal info.
 //
 // P4.4D: Right-click binding now goes through
 // input::resolve_context_action (semantic action resolver). The
