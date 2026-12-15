@@ -185,6 +185,7 @@ MissionPack read_mission_pack(const std::string &dir) {
         if (eval.has("AttributeOverrides")) {
             const auto &overrides = e.at("AttributeOverrides");
             if (overrides.has("genie_id")) ep.genie_id = overrides.at("genie_id").as_int();
+            if (overrides.has("garrisoned_in_id")) ep.garrisoned_in_id = overrides.at("garrisoned_in_id").as_int();
             if (overrides.has("height")) ep.height = overrides.at("height").as_number();
         }
 		if (eval.has("AttributeOverrides") and e.at("AttributeOverrides").has("construction_seconds")) {

@@ -1,0 +1,25 @@
+{
+  "mission": 7,
+  "tick_seconds": 1.0,
+  "total_ticks": 760,
+  "snapshot_ticks": [1, 175, 280, 480, 760],
+  "track_instances": ["object_796", "object_844"],
+  "commands": [
+    {"tick": 2, "type": "research", "actor": "object_796", "tech": "CastleAge"},
+    {"tick": 2, "type": "gather", "targets": ["object_864", "object_865", "object_866", "object_867"], "resource": "Stone"},
+    {"tick": 170, "type": "build", "actor": "object_860", "building": "Castle", "x": 108, "y": 18},
+    {"tick": 175, "type": "build_site", "actor": "object_859", "site": "last_site"},
+    {"tick": 176, "type": "build_site", "actor": "object_858", "site": "last_site"},
+    {"tick": 177, "type": "build_site", "actor": "object_861", "site": "last_site"},
+    {"tick": 178, "type": "build_site", "actor": "object_866", "site": "last_site"},
+    {"tick": 179, "type": "build_site", "actor": "object_867", "site": "last_site"},
+    {"tick": 290, "type": "move", "targets": ["owner:0:military"], "x": 65, "y": 20},
+    {"tick": 350, "type": "move", "targets": ["owner:0:military"], "x": 42, "y": 18},
+    {"tick": 390, "type": "move", "targets": ["owner:0:military"], "x": 25, "y": 38},
+    {"tick": 430, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 3, "only_military": true},
+    {"tick": 450, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 3, "only_military": true},
+    {"tick": 470, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 3, "only_military": true},
+    {"tick": 490, "type": "attack", "targets": ["owner:0:military"], "target": "object_844"},
+    {"tick": 580, "type": "attack", "targets": ["owner:0:military"], "target": "object_844"}
+  ]
+}

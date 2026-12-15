@@ -3,6 +3,7 @@
 #include "mission_pack_loader.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -347,7 +348,11 @@ void load_mission_pack_into_game_state(
 			entity->get_component(component::component_t::POSITION));
 		if (entity_pos) {
 			coord::phys3 pos{coord::phys_t::from_double(ep.pos_x), coord::phys_t::from_double(ep.pos_y), coord::phys_t::from_double(ep.height)};
-            entity_pos->set_angle(now, coord::phys_angle_t::from_double(ep.rotation * 180.0 / 3.141592653589793));
+			double angle_deg = std::fmod(ep.rotation * 180.0 / 3.141592653589793, 360.0);
+			if (angle_deg < 0.0) {
+				angle_deg += 360.0;
+			}
+			entity_pos->set_angle(now, coord::phys_angle_t::from_double(angle_deg));
 			entity_pos->set_position(now, pos);
 		}
 
@@ -500,6 +505,28 @@ void load_mission_pack_into_game_state(
 		                   << " (short=" << ep.scenario_object_id << ")"
 		                   << " entity_id=" << entity->get_id()
 		                   << " entity_fqon=" << ep.entity_definition_fqon);
+	}
+
+	for (const auto &ep : pack.placements) {
+		if (ep.garrisoned_in_id < 0) {
+			continue;
+		}
+		const auto passenger_id = state->get_entity_id_by_instance(ep.scenario_object_id);
+		const auto carrier_id = state->get_entity_id_by_instance("object_" + std::to_string(ep.garrisoned_in_id));
+		if (not passenger_id or not carrier_id
+		    or not state->has_game_entity(*passenger_id)
+		    or not state->has_game_entity(*carrier_id)) {
+			continue;
+		}
+		auto passenger = state->get_game_entity(*passenger_id);
+		auto carrier = state->get_game_entity(*carrier_id);
+		passenger->embarked_in = carrier->get_id();
+		if (std::ranges::find(carrier->embarked_units, passenger->get_id()) == carrier->embarked_units.end()) {
+			carrier->embarked_units.push_back(passenger->get_id());
+		}
+		if (auto occ_dyn = map->get_dynamic_occupancy()) {
+			occ_dyn->remove_entity(passenger->get_id());
+		}
 	}
 
 	// P4.4C: build the deterministic NavigationService now that

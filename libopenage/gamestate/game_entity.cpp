@@ -183,6 +183,26 @@ bool GameEntity::render_felled(const time::time_t &time,
 }
 
 bool GameEntity::play_animation(const nyan::Object &ability, const time::time_t &time) {
+	if (this->carrying_relic and this->is_monk()) {
+		const bool is_idle = ability.extends("engine.ability.type.Idle");
+		const bool is_move = ability.extends("engine.ability.type.Move");
+		if (is_idle or is_move) {
+			const auto override_fqon = is_idle
+				? "de2_base.data.game_entity.generic.monk.monk.Monk.Storage.CarryProgress.Animated.IdleOverride.IdleAnimation"
+				: "de2_base.data.game_entity.generic.monk.monk.Monk.Storage.CarryProgress.Animated.MoveOverride.MoveAnimation";
+			try {
+				const auto override_obj = ability.get_view()->get_object(override_fqon);
+				const auto override_path = api::APIAnimation::get_animation_path(override_obj);
+				if (not override_path.empty()) {
+					this->render_update(time, override_path);
+					return true;
+				}
+			}
+			catch (...) {
+				// Fall back to standard ability animation if carry override is absent.
+			}
+		}
+	}
 	auto path = api::APIAnimation::get_ability_animation_path(ability);
 	if (path.empty()) {
 		return false;

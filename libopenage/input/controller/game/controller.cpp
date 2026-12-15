@@ -394,6 +394,32 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 					}
 				}
 				if ((not build or not build->is_under_construction()) and not resource->is_dead()
+				    and resource->is_monastery()) {
+					std::vector<gamestate::entity_id_t> monks;
+					for (auto id : selected_ids) {
+						if (not state->has_game_entity(id)) {
+							continue;
+						}
+						auto unit = state->get_game_entity(id);
+						auto owner = unit->try_get_component_as<gamestate::component::Ownership>(
+							gamestate::component::component_t::OWNERSHIP);
+						if (not unit->is_dead() and not unit->is_embarked()
+						    and owner and owner->get_owners().get(now) == viewer
+						    and unit->is_monk() and unit->carrying_relic) {
+							monks.push_back(id);
+						}
+					}
+					if (not monks.empty()) {
+						return simulation->submit_player_event(
+							"game.send_command", now, {
+								{"type", gamestate::component::command::command_t::RELIC_DEPOSIT},
+								{"target_id", resource_id},
+								{"entity_ids", monks},
+								{"issuer", gamestate::player_id_t{viewer}},
+							});
+					}
+				}
+				if ((not build or not build->is_under_construction()) and not resource->is_dead()
 				    and resource->is_transport_ship()) {
 					std::vector<gamestate::entity_id_t> passengers;
 					for (auto id : selected_ids) {
@@ -483,6 +509,32 @@ void setup_defaults(const std::shared_ptr<BindingContext> &ctx,
 								{"issuer", gamestate::player_id_t{viewer}},
 							});
 					}
+				}
+			}
+			if (not resource->is_dead() and resource->is_relic()) {
+				std::vector<gamestate::entity_id_t> monks;
+				for (auto id : selected_ids) {
+					if (not state->has_game_entity(id)) {
+						continue;
+					}
+					auto unit = state->get_game_entity(id);
+					auto owner = unit->try_get_component_as<gamestate::component::Ownership>(
+						gamestate::component::component_t::OWNERSHIP);
+					if (not unit->is_dead() and not unit->is_embarked()
+					    and owner and owner->get_owners().get(now) == viewer
+					    and unit->is_monk() and not unit->carrying_relic) {
+						monks.push_back(id);
+						break;
+					}
+				}
+				if (not monks.empty()) {
+					return simulation->submit_player_event(
+						"game.send_command", now, {
+							{"type", gamestate::component::command::command_t::RELIC_PICKUP},
+							{"target_id", resource_id},
+							{"entity_ids", monks},
+							{"issuer", gamestate::player_id_t{viewer}},
+						});
 				}
 			}
 			if (resource->resource_spot and resource->resource_spot->remaining > 0) {

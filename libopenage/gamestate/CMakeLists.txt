@@ -27,6 +27,7 @@ add_sources(libopenage MODULE
 	movement_tests.cpp
 	multiplayer.cpp
 	naval.cpp
+	relic.cpp
 	replay.cpp
 	save_container.cpp
 	score.cpp

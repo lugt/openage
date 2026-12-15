@@ -56,6 +56,31 @@ def tests_py():
         lambda env: env["has_assets"],
     )
     yield (
+        "openage.testing.wallace_golden.mission3_golden",
+        "tick-driven golden regression suite for William Wallace Mission 3",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage.testing.wallace_golden.mission4_golden",
+        "tick-driven golden regression suite for William Wallace Mission 4",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage.testing.wallace_golden.mission5_golden",
+        "tick-driven golden regression suite for William Wallace Mission 5",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage.testing.wallace_golden.mission6_golden",
+        "tick-driven golden regression suite for William Wallace Mission 6",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage.testing.wallace_golden.mission7_golden",
+        "tick-driven golden regression suite for William Wallace Mission 7",
+        lambda env: env["has_assets"],
+    )
+    yield (
         "openage.testing.wallace_golden.ai_mission1_golden",
         "computer-player decisions and operation replay on Wallace Mission 1",
         lambda env: env["has_assets"],
@@ -151,6 +176,11 @@ def tests_cpp():
     yield (
         "openage::testing::market_trade_tribute_and_resign",
         "market exchange, trade, tribute and resignation",
+        lambda env: env["has_assets"],
+    )
+    yield (
+        "openage::testing::relic_pickup_deposit_gold_and_drop",
+        "monk relic pickup, drop, monastery deposit and passive gold generation",
         lambda env: env["has_assets"],
     )
     yield "openage::testing::ai_action_limits"
@@ -250,6 +280,7 @@ def tests_cpp():
     yield "openage::pyinterface::tests::err_py_to_cpp"
     yield "openage::renderer::tests::font"
     yield "openage::renderer::tests::font_manager"
+    yield "openage::renderer::tests::layer_direction_angle"
     yield "openage::rng::tests::run"
     yield "openage::util::tests::constinit_vector"
     yield "openage::util::tests::enum_"

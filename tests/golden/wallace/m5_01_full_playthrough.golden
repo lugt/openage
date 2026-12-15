@@ -1,0 +1,47 @@
+=== TICK 1 (t=1.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=400 Wood=500 Stone=400 Gold=500 pop=4/5
+tracked_counts: p0_g83=1 p0_g109=1 p1_g70=3
+unit[object_16107]: owner=0 hp=2400/2400 pos=(89.00,80.00) dead=0
+unit[object_11072]: owner=1 hp=150/150 pos=(30.50,40.50) dead=0
+unit[object_11719]: owner=1 hp=850/850 pos=(12.50,40.50) dead=0
+=== TICK 100 (t=100.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=350 Wood=250 Stone=400 Gold=480 pop=4/20
+tracked_counts: p0_g83=1 p0_g109=1 p1_g70=3
+unit[object_16107]: owner=0 hp=2400/2400 pos=(89.00,80.00) dead=0
+unit[object_11072]: owner=1 hp=150/150 pos=(30.50,40.50) dead=0
+unit[object_11719]: owner=1 hp=850/850 pos=(12.50,40.50) dead=0
+last_site: progress=100 builders=0
+=== TICK 320 (t=320.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=90 Wood=250 Stone=400 Gold=320 pop=13/20
+tracked_counts: p0_g83=1 p0_g109=1 p1_g70=3
+unit[object_16107]: owner=0 hp=2400/2400 pos=(89.00,80.00) dead=0
+unit[object_11072]: owner=1 hp=150/150 pos=(30.50,40.50) dead=0
+unit[object_11719]: owner=1 hp=850/850 pos=(12.50,40.50) dead=0
+last_site: progress=100 builders=0
+=== TICK 440 (t=440.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=160 Wood=250 Stone=400 Gold=320 pop=13/20
+tracked_counts: p0_g83=1 p0_g109=1 p1_g70=3
+unit[object_16107]: owner=0 hp=2400/2400 pos=(89.00,80.00) dead=0
+unit[object_11072]: missing=1
+unit[object_11719]: owner=1 hp=850/850 pos=(12.50,40.50) dead=0
+last_site: progress=100 builders=0
+=== TICK 740 (t=740.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=345 Wood=250 Stone=400 Gold=320 pop=13/20
+tracked_counts: p0_g83=1 p0_g109=1 p1_g70=3
+unit[object_16107]: owner=0 hp=2400/2400 pos=(89.00,80.00) dead=0
+unit[object_11072]: missing=1
+unit[object_11719]: missing=1
+last_site: progress=100 builders=0
+=== TICK 940 (t=940.00s) ===
+mission: VICTORY | victory=1 | defeat=0
+resources[0]: Food=465 Wood=250 Stone=400 Gold=320 pop=13/20
+tracked_counts: p0_g83=1 p0_g109=1 p1_g70=3
+unit[object_16107]: owner=0 hp=2400/2400 pos=(89.00,80.00) dead=0
+unit[object_11072]: missing=1
+unit[object_11719]: missing=1
+last_site: progress=100 builders=0

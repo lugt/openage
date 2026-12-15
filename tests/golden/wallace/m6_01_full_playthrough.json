@@ -1,0 +1,26 @@
+{
+  "mission": 6,
+  "tick_seconds": 1.0,
+  "total_ticks": 460,
+  "snapshot_ticks": [1, 30, 180, 320, 460],
+  "track_relics": true,
+  "track_instances": ["object_3563", "object_3564", "object_6775", "object_6776"],
+  "commands": [
+    {"tick": 2, "type": "pickup_relic", "targets": ["object_3564"], "target": "object_3351"},
+    {"tick": 2, "type": "pickup_relic", "targets": ["object_6775"], "target": "object_3655"},
+    {"tick": 2, "type": "move", "targets": ["genie:75", "genie:4", "genie:448"], "x": 75, "y": 52},
+    {"tick": 35, "type": "move", "targets": ["genie:75", "genie:4", "genie:448"], "x": 58, "y": 52},
+    {"tick": 60, "type": "move", "targets": ["genie:75", "genie:4", "genie:448"], "x": 58, "y": 64},
+    {"tick": 80, "type": "move", "targets": ["genie:75", "genie:4", "genie:448"], "x": 52, "y": 76},
+    {"tick": 105, "type": "move", "targets": ["genie:75", "genie:4", "genie:448"], "x": 40, "y": 80},
+    {"tick": 125, "type": "attack_nearest_enemy", "targets": ["genie:75", "genie:4", "genie:448"], "enemy_player": 3, "only_military": true},
+    {"tick": 140, "type": "attack_nearest_enemy", "targets": ["genie:75", "genie:4", "genie:448"], "enemy_player": 3, "only_military": true},
+    {"tick": 155, "type": "attack_nearest_enemy", "targets": ["genie:75", "genie:4", "genie:448"], "enemy_player": 3, "only_military": true},
+    {"tick": 170, "type": "attack_nearest_enemy", "targets": ["genie:75", "genie:4", "genie:448"], "enemy_player": 3, "only_military": true},
+    {"tick": 185, "type": "attack_nearest_enemy", "targets": ["genie:75", "genie:4", "genie:448"], "enemy_player": 3, "only_military": true},
+    {"tick": 100, "type": "move", "targets": ["object_6776"], "x": 75, "y": 52},
+    {"tick": 140, "type": "move", "targets": ["object_6776"], "x": 58, "y": 52},
+    {"tick": 175, "type": "move", "targets": ["object_6776"], "x": 58, "y": 64},
+    {"tick": 205, "type": "pickup_relic", "targets": ["object_6776"], "target": "object_3352"}
+  ]
+}

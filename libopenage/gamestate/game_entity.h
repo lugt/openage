@@ -152,6 +152,20 @@ public:
 	uint64_t transport_order = 0;
 	bool is_embarked() const { return this->embarked_in.has_value(); }
 
+	bool carrying_relic = false;
+	uint64_t relic_order = 0;
+	int64_t garrisoned_relics = 0;
+	uint64_t relic_income_token = 0;
+	bool is_relic() const {
+		return this->genie_id == 285 or this->definition.ends_with(".Relic");
+	}
+	bool is_monk() const {
+		return this->genie_id == 125 or this->definition.ends_with(".Monk");
+	}
+	bool is_monastery() const {
+		return this->genie_id == 104 or this->definition.ends_with(".Monastery");
+	}
+
 	std::vector<nyan::fqon_t> trade_post_routes;
 	std::vector<nyan::fqon_t> trader_routes;
 	struct TradeState {

@@ -88,6 +88,7 @@ struct MissionEntityPlacement {
 	double pos_y{0};
 	double height{0};
 	int64_t genie_id{-1};
+	int64_t garrisoned_in_id{-1};
 	double rotation{0.0};
 };
 

@@ -1,6 +1,7 @@
 // Copyright 2026 the openage authors. See copying.md for legal info.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -36,6 +37,9 @@ public:
     void select(const std::vector<gamestate::entity_id_t> &ids, time::time_t at);
     std::optional<coord::scene3> take_camera();
     void complete_objective(TriggerId id);
+    void set_research_queued_fn(std::function<bool(gamestate::player_id_t, const std::string &)> fn) {
+        this->research_queued_fn_ = std::move(fn);
+    }
     const util::json::Value &config() const { return this->config_; }
 
 	/** Transfer original trigger variables, activation times, and script progress. */
@@ -114,5 +118,6 @@ private:
     uint64_t created_{0};
     std::string objective_text_;
     std::string current_instruction_;
+    std::function<bool(gamestate::player_id_t, const std::string &)> research_queued_fn_;
 };
 }

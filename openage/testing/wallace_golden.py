@@ -301,6 +301,31 @@ def mission2_golden() -> None:
     _run_suite("m2")
 
 
+def mission3_golden() -> None:
+    """Run the Mission 3 fixtures in filename order."""
+    _run_suite("m3")
+
+
+def mission4_golden() -> None:
+    """Run the Mission 4 fixtures in filename order."""
+    _run_suite("m4")
+
+
+def mission5_golden() -> None:
+    """Run the Mission 5 fixtures in filename order."""
+    _run_suite("m5")
+
+
+def mission6_golden() -> None:
+    """Run the Mission 6 fixtures in filename order."""
+    _run_suite("m6")
+
+
+def mission7_golden() -> None:
+    """Run the Mission 7 fixtures in filename order."""
+    _run_suite("m7")
+
+
 def movement_golden() -> None:
     """Check stop/resume and split-army orders independently of campaign progression."""
     _run_suite("m1_06")

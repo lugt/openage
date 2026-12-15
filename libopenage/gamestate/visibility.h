@@ -18,6 +18,7 @@ struct VisibleEntity {
 	player_id_t owner;
 	double x;
 	double y;
+	bool is_relic = false;
 };
 
 struct VisibilitySnapshot {

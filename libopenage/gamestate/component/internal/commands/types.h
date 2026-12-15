@@ -27,6 +27,9 @@ enum class command_t {
 	DISEMBARK,
 	TRADE,
 	SET_RALLY,
+	RELIC_PICKUP,
+	RELIC_DEPOSIT,
+	RELIC_DROP,
 };
 
 } // namespace openage::gamestate::component::command

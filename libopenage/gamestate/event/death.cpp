@@ -5,6 +5,7 @@
 #include "event/event_loop.h"
 #include "gamestate/component/api/attack.h"
 #include "gamestate/component/types.h"
+#include "gamestate/entity_factory.h"
 #include "gamestate/game_entity.h"
 #include "gamestate/system/idle.h"
 #include "gamestate/system/move.h"
@@ -15,13 +16,15 @@
 #include "log/message.h"
 
 import openage.gamestate.naval;
+import openage.gamestate.relic;
 
 
 namespace openage::gamestate::event {
 
 
-DeathEventHandler::DeathEventHandler() :
-	openage::event::OnceEventHandler{"game.death"} {
+DeathEventHandler::DeathEventHandler(std::shared_ptr<EntityFactory> factory) :
+	openage::event::OnceEventHandler{"game.death"},
+	factory{std::move(factory)} {
 }
 
 
@@ -109,6 +112,9 @@ void DeathEventHandler::invoke(
 	if (not entity->embarked_units.empty()) {
 		naval::kill_embarked_passengers(loop, target, gstate, *entity,
 		                                params.get("killer", player_id_t{UINT64_MAX}), time);
+	}
+	if (this->factory and (entity->carrying_relic or entity->garrisoned_relics > 0)) {
+		relic::drop_relics_on_death(loop, gstate, this->factory, *entity, time);
 	}
 	if (entity->is_harvestable_carcass()) {
 		if (const auto map = gstate->get_map()) {

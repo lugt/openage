@@ -58,6 +58,7 @@
 #include "util/path.h"
 
 import openage.gamestate.commerce;
+import openage.gamestate.relic;
 import openage.gamestate.ai.checkpoint;
 import openage.gamestate.save_container;
 import openage.gamestate.wildlife;
@@ -273,6 +274,7 @@ constexpr RecordSchema schemas[]{
 	{"ACTN", 15, "RALLY_POINT", "uiiiu"},
 	{"ACTN", 16, "WILDLIFE_STATE", "x"},
 	{"ACTN", 17, "ACTIVITY_GATE", "uui"},
+	{"ACTN", 18, "RELIC_STATE", "uii"},
 	{"ECON", 5, "TRADE_STEP", "uiuu"},
 	{"AIST", 1, "AI_STATE", "x"},
 	{"AIST", 2, "POPULATION_LIMIT", "i"},
@@ -1059,6 +1061,10 @@ std::string GameSaveManager::serialize(GameSimulation &sim) {
 		    << pos.ne.to_double() << "|" << pos.se.to_double() << "|" << pos.up.to_double() << "|"
 		    << hp << "|" << build_progress << "|" << (entity->unpacked ? 1 : 0)
 		    << "|" << eid << "|" << (entity->embarked_in ? std::to_string(*entity->embarked_in) : std::string{}) << "\n";
+		if (entity->carrying_relic or entity->garrisoned_relics > 0) {
+			out << "RELIC_STATE|" << eid << "|" << (entity->carrying_relic ? 1 : 0)
+			    << "|" << entity->garrisoned_relics << "\n";
+		}
 		if (const auto activity = entity->try_get_component_as<component::Activity>(component::component_t::ACTIVITY);
 		    activity and not entity->is_dead() and not entity->is_embarked()) {
 			if (const auto node = activity->get_node(now)) {
@@ -1247,6 +1253,7 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 	};
 	std::map<player_id_t, StatusRecord> statuses;
 	std::map<player_id_t, int64_t> trade_profits;
+	std::map<entity_id_t, std::pair<bool, int64_t>> relic_states;
 	std::map<entity_id_t, GameEntity::TradeState> trade_routes;
 	struct TradeStep {
 		time::time_t at;
@@ -1336,6 +1343,13 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 				const auto at = time::time_t::from_raw_value(parse_integer<int64_t>(f[3]));
 				const auto primer = at == time::TIME_MIN ? at : rebase_time(at, saved_at, now);
 				ENSURE(activity_gates.emplace(id, SavedActivity{node, primer, nullptr}).second, "Duplicate activity checkpoint");
+			}
+			else if (f[0] == "RELIC_STATE") {
+				ENSURE(f.size() == 4, "Invalid relic checkpoint");
+				const auto id = parse_integer<entity_id_t>(f[1]);
+				const bool carrying = parse_integer<int64_t>(f[2]) != 0;
+				const auto garrisoned = parse_integer<int64_t>(f[3]);
+				relic_states[id] = {carrying, garrisoned};
 			}
 			else if (f[0] == "TRIGGER_STATE") {
 				ENSURE(f.size() == 2 and trigger_checkpoint.empty() and sim.get_trigger_runtime(), "Invalid trigger checkpoint");
@@ -2063,6 +2077,15 @@ bool GameSaveManager::deserialize(GameSimulation &sim,
 		const auto &passenger = restored_entities.at(*record.saved_id);
 		passenger->embarked_in = carrier->get_id();
 		carrier->embarked_units.push_back(passenger->get_id());
+	}
+	for (const auto &[saved_id, rstate] : relic_states) {
+		if (const auto found = restored_entities.find(saved_id); found != restored_entities.end()) {
+			found->second->carrying_relic = rstate.first;
+			found->second->garrisoned_relics = rstate.second;
+			if (rstate.second > 0 and found->second->is_monastery()) {
+				relic::schedule_monastery_income(*loop, commander, state, found->second, now);
+			}
+		}
 	}
 
 	for (const auto &action : actions) {

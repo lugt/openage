@@ -34,6 +34,8 @@
 #include "scenario/trigger/trigger_instance.h"
 #include "scenario/trigger/trigger_runtime.h"
 
+import openage.gamestate.relic;
+
 namespace openage::scenario::trigger {
 namespace {
 using util::json::Value;
@@ -266,6 +268,25 @@ void OriginalScenario::initialize() {
             slot->add_resource(fqon, number(record, key.c_str(), 0));
         }
         for (const auto &subject : record.at("disabled_subjects").as_array()) slot->disable_action(subject.as_string());
+        if (not slot->is_gaia) {
+            const auto starting_age = number(record, "starting_age", 2);
+            auto grant_age = [&](int64_t tech_id) {
+                const auto key = std::to_string(tech_id);
+                if (config_.at("technologies").has(key)) {
+                    this->researched_techs_[slot->get_id()].insert(tech_id);
+                    try {
+                        gamestate::event::force_scenario_research(
+                            *state_, slot->get_id(), config_.at("technologies").at(key).as_string(), time::time_t::zero());
+                    }
+                    catch (const std::exception &err) {
+                        log::log(MSG(warn) << "OriginalScenario: starting_age tech " << tech_id << " failed: " << err.what());
+                    }
+                }
+            };
+            if (starting_age >= 3) grant_age(101);
+            if (starting_age >= 4) grant_age(102);
+            if (starting_age >= 5) grant_age(103);
+        }
     }
     for (const auto &record : config_.at("triggers").as_array()) {
         const auto index = number(record, "trigger_id");
@@ -483,6 +504,16 @@ bool OriginalScenario::evaluate(const Value &condition, time::time_t at) const {
             }
             value = pop >= requested;
         }
+        else if (attribute == 7) {
+            value = gamestate::relic::player_garrisoned_relics(*state_, target, at) >= requested;
+        }
+        else if (attribute == 22) {
+            const auto vis = state_->visibility(target);
+            if (vis and not vis->tiles.empty()) {
+                const auto pct = static_cast<int64_t>((vis->explored_tiles * 100) / vis->tiles.size());
+                value = pct >= requested;
+            }
+        }
         else if (attribute == 44) {
             value = state_->get_players().contains(target)
                 and state_->get_player(target)->trade_profit >= requested;
@@ -595,7 +626,21 @@ bool OriginalScenario::evaluate(const Value &condition, time::time_t at) const {
                 and static_cast<int64_t>(entity->embarked_units.size()) >= number(condition, "quantity", 1);
         }
     }
-    else if (type == 14 or type == 17 or type == 25 or type == 28 or type == 54 or type == 55 or type == 56) {
+    else if (type == 17) {
+        const auto target = player(number(condition, "source_player"));
+        const auto tech_id = number(condition, "technology");
+        bool active = false;
+        if (const auto it = researched_techs_.find(target); it != researched_techs_.end()) {
+            active = it->second.contains(tech_id);
+        }
+        if (not active and config_.at("technologies").has(std::to_string(tech_id))) {
+            const auto fqon = config_.at("technologies").at(std::to_string(tech_id)).as_string();
+            active = state_->get_player(target)->has_researched(fqon)
+                or (this->research_queued_fn_ and this->research_queued_fn_(target, fqon));
+        }
+        value = active;
+    }
+    else if (type == 14 or type == 25 or type == 28 or type == 54 or type == 55 or type == 56) {
         value = false;
     }
     else if (type == 13) {
@@ -855,7 +900,29 @@ void OriginalScenario::execute(const Value &effect, time::time_t at) {
             }
         }
     }
-    else if (type == 0 or type == 4 or type == 6 or type == 7 or type == 10 or type == 17 or type == 22
+    else if (type == 17) {
+        const coord::phys3 dest{
+            coord::phys_t::from_double(number(effect, "location_x", 0)),
+            coord::phys_t::from_double(number(effect, "location_y", 0)),
+            0,
+        };
+        for (const auto &entity : matching(effect, at, true)) {
+            if (not entity->is_transport_ship() or entity->embarked_units.empty()) {
+                continue;
+            }
+            const auto ship_owner = owner(*entity, at);
+            openage::event::EventHandler::param_map::map_t params{
+                {"action", std::string{"disembark"}},
+                {"transport_id", entity->get_id()},
+                {"target", dest},
+            };
+            if (ship_owner) {
+                params.emplace("issuer", *ship_owner);
+            }
+            loop->create_event("game.transport", entity->get_manager(), state_, at, std::move(params));
+        }
+    }
+    else if (type == 0 or type == 4 or type == 6 or type == 7 or type == 10 or type == 22
              or type == 25 or type == 26 or type == 28 or type == 29 or type == 31 or type == 32 or type == 33
              or type == 36 or type == 37 or type == 40 or type == 41 or type == 42 or type == 43 or type == 44
              or type == 45 or type == 46 or type == 47 or type == 48 or type == 50 or type == 51 or type == 54

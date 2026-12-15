@@ -103,17 +103,20 @@
 
 ## Phase G — William Wallace 战役后续关卡扩展（Mission 3–5）
 
-- [ ] **G1. Mission 3 — Training the Troops（原版导入与验证）**：
-  - [ ] 使用 `export_wallace_scenarios.py` 与 `original_scene.py` 导出 `1_Wallace_3.aoe2scenario`。
-  - [ ] 验证兵营训练民兵、房屋人口上限与原版触发器（训练达标 + 击败英军前哨）。
-  - [ ] 纳入 `demo 53` / 无头回归测试。
-- [ ] **G2. Mission 4 — Research and Technology（原版导入与验证）**：
-  - [ ] 导出 `1_Wallace_4.aoe2scenario`，接入黑暗时代 -> 封建时代升级与铁匠铺/攻防科技。
-  - [ ] 验证脚本化多波次敌军定时进攻与民兵自动升级（剑士系）。
-  - [ ] 纳入 `demo 53` / 无头回归测试。
-- [ ] **G3. Mission 5 — The Battle of Stirling（原版导入与验证）**：
-  - [ ] 导出 `1_Wallace_5.aoe2scenario`，打通完整经济 -> 军事 -> 攻城摧毁敌方城镇中心胜利闭环。
-  - [ ] 完成 1–5 关连续战役切换与真机试玩截图验证。
+- [x] **G1. Mission 3 — Training the Troops（原版导入与验证）**：
+  - [x] 使用 `export_wallace_scenarios.py` 与 `original_scene.py` 导出 `1_Wallace_3.aoe2scenario`。
+  - [x] 验证兵营训练民兵、房屋人口上限与原版触发器（`m3_01_full_playthrough` 通关 `VICTORY`）。
+- [x] **G2. Mission 4 — Research and Technology（原版导入与验证）**：
+  - [x] 导出 `1_Wallace_4.aoe2scenario`，修复 `de2_base` 升级科技 FQON 解析（`Swordsman` 等）并接入黑暗时代 -> 封建时代 -> 剑士升级与研究中触发器（`condition_type == 17`）。
+  - [x] 验证脚本化多波次敌军进攻与全流程通关（`m4_01_full_playthrough` 通关 `VICTORY`）。
+- [x] **G3. Mission 5 — The Battle of Stirling（原版导入与验证）**：
+  - [x] 导出 `1_Wallace_5.aoe2scenario`，打通渡河浅滩、破栅栏、清剿英军并摧毁箭塔 `object_11719` 胜利闭环（`m5_01_full_playthrough` 通关 `VICTORY`）。
+- [x] **G4. Mission 6 — Forge an Alliance（圣物机制与真机资源对齐）**：
+  - [x] 对齐 DE2 圣物贴图与循环粒子光环（`u_misc_relic_x1.sld` + `relic_glow`）、僧侣搬运圣物待机/行走动画、白色小地图标记及中立不可捕获属性。
+  - [x] 实现僧侣拾取圣物、手动/死亡掉落重生、送入修道院存储（支持卸出与摧毁掉落）及每秒 `0.5` 黄金被动产金（含单元测试 `relic_pickup_deposit_gold_and_drop` 与 `m6_01` / `m6_02` 黄金测试）。
+- [x] **G5. Mission 7 — The Battle of Falkirk（运输船卸载与全战役闭环）**：
+  - [x] 接入初始时代科技授权（`starting_age`）、运输船预装载（`garrisoned_in_id`）与触发器卸载（`effect_type == 17`），打通升城堡时代 -> 建城堡 -> 华莱士登陆会师 -> 摧毁英军城堡 `object_844` 通关（`m7_01_full_playthrough` 通关 `VICTORY`）。
+  - [x] 扩展 `scripts/run_wallace_golden.sh` 支持 Missions 1–7（含 `--missions` 过滤）。
 
 ---
 

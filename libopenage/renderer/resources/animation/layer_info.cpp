@@ -3,10 +3,12 @@
 #include "layer_info.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "renderer/resources/animation/angle_info.h"
 #include "renderer/resources/frame_timing.h"
+#include "testing/testing.h"
 #include "time/time.h"
 
 
@@ -67,8 +69,11 @@ const std::shared_ptr<AngleInfo> &LayerInfo::get_direction_angle(float direction
 		return this->get_angle(0);
 	}
 
-	// clamp to possible degrees values
-	direction = std::clamp(direction, 0.0f, 360.0f);
+	// Wrap direction periodically into [0, 360) instead of clamping out-of-range angles.
+	direction = std::fmod(direction, 360.0f);
+	if (direction < 0.0f) {
+		direction += 360.0f;
+	}
 
 	// special case for front facing angle because values wrap
 	// around at 360 degrees, e.g. 337,5 to 22,5
@@ -97,3 +102,43 @@ const std::shared_ptr<FrameTiming> &LayerInfo::get_frame_timing() const {
 
 
 } // namespace openage::renderer::resources
+
+namespace openage::renderer::tests {
+
+void layer_direction_angle() {
+	constexpr size_t facet_count = 42;
+	std::vector<int> degrees;
+	degrees.reserve(facet_count);
+	for (size_t i = 0; i < facet_count; ++i) {
+		degrees.push_back(static_cast<int>((270 + (i * 360) / facet_count) % 360));
+	}
+	std::sort(degrees.begin(), degrees.end());
+
+	std::vector<std::shared_ptr<resources::AngleInfo>> angles;
+	angles.reserve(facet_count);
+	std::vector<std::shared_ptr<resources::FrameInfo>> dummy_frames{nullptr};
+	int prev_deg = degrees.back();
+	for (int deg : degrees) {
+		float start = (prev_deg > deg)
+			? std::fmod((static_cast<float>(prev_deg + deg) + 360.0f) * 0.5f, 360.0f)
+			: static_cast<float>(prev_deg + deg) * 0.5f;
+		angles.push_back(std::make_shared<resources::AngleInfo>(start, dummy_frames));
+		prev_deg = deg;
+	}
+
+	resources::LayerInfo layer{angles, resources::display_mode::OFF, 0, 0.0f, 0.0f};
+	for (int deg : degrees) {
+		const auto selected = layer.get_direction_angle(static_cast<float>(deg));
+		const auto idx = static_cast<size_t>(
+			std::find(angles.begin(), angles.end(), selected) - angles.begin());
+		TESTEQUALS(degrees.at(idx), deg);
+	}
+
+	// Out-of-range angles wrap periodically instead of clamping to angles[0].
+	TESTEQUALS(layer.get_direction_angle(-90.0f), layer.get_direction_angle(270.0f));
+	TESTEQUALS(layer.get_direction_angle(360.0f), layer.get_direction_angle(0.0f));
+	TESTEQUALS(layer.get_direction_angle(360.0f + 270.0f), layer.get_direction_angle(270.0f));
+	TESTEQUALS(layer.get_direction_angle(1948.0f), layer.get_direction_angle(std::fmod(1948.0f, 360.0f)));
+}
+
+} // namespace openage::renderer::tests

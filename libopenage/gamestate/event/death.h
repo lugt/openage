@@ -47,12 +47,15 @@ class Event;
 class State;
 } // namespace event
 
-namespace gamestate::event {
+namespace gamestate {
+class EntityFactory;
+
+namespace event {
 
 
 class DeathEventHandler : public openage::event::OnceEventHandler {
 public:
-	DeathEventHandler();
+	explicit DeathEventHandler(std::shared_ptr<EntityFactory> factory = nullptr);
 	~DeathEventHandler() = default;
 
 	void setup_event(const std::shared_ptr<openage::event::Event> &event,
@@ -67,8 +70,12 @@ public:
 	time::time_t predict_invoke_time(const std::shared_ptr<openage::event::EventEntity> &target,
 	                                 const std::shared_ptr<openage::event::State> &state,
 	                                 const time::time_t &at) override;
+
+private:
+	std::shared_ptr<EntityFactory> factory;
 };
 
 
-} // namespace gamestate::event
+} // namespace event
+} // namespace gamestate
 } // namespace openage

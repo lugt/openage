@@ -62,6 +62,94 @@ std::vector<entity_id_t> resolve_targets(const GameState &state,
 			}
 			return;
 		}
+		if (token == "relic" or token.starts_with("relic:")) {
+			const int64_t pick_idx = token.size() > 6 ? std::stoll(token.substr(6)) : -1;
+			std::vector<entity_id_t> matches;
+			for (const auto &[id, entity] : state.get_game_entities()) {
+				if (not entity->is_dead() and entity->is_relic()) {
+					matches.push_back(id);
+				}
+			}
+			std::ranges::sort(matches);
+			if (pick_idx >= 0) {
+				if (static_cast<size_t>(pick_idx) < matches.size()) {
+					result.push_back(matches[static_cast<size_t>(pick_idx)]);
+				}
+			}
+			else {
+				result.insert(result.end(), matches.begin(), matches.end());
+			}
+			return;
+		}
+		if (token == "monastery" or token.starts_with("monastery:")) {
+			const int64_t pick_idx = token.size() > 10 ? std::stoll(token.substr(10)) : -1;
+			std::vector<entity_id_t> matches;
+			for (const auto &[id, entity] : state.get_game_entities()) {
+				const auto owner = entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
+				if (not entity->is_dead() and entity->is_monastery() and owner and owner->get_owners().get(now) == 0) {
+					matches.push_back(id);
+				}
+			}
+			std::ranges::sort(matches);
+			if (pick_idx >= 0) {
+				if (static_cast<size_t>(pick_idx) < matches.size()) {
+					result.push_back(matches[static_cast<size_t>(pick_idx)]);
+				}
+			}
+			else {
+				result.insert(result.end(), matches.begin(), matches.end());
+			}
+			return;
+		}
+		if (token.starts_with("owner:")) {
+			const auto rest = token.substr(6);
+			const auto p1 = rest.find(':');
+			const auto target_owner = static_cast<player_id_t>(std::stoll(rest.substr(0, p1)));
+			const auto spec_rest = rest.substr(p1 + 1);
+			std::vector<entity_id_t> matches;
+			if (spec_rest.starts_with("genie:")) {
+				const auto g_rest = spec_rest.substr(6);
+				const auto p2 = g_rest.find(':');
+				const int64_t genie_id = std::stoll(p2 == std::string::npos ? g_rest : g_rest.substr(0, p2));
+				const int64_t pick_idx = p2 == std::string::npos ? -1 : std::stoll(g_rest.substr(p2 + 1));
+				for (const auto &[id, entity] : state.get_game_entities()) {
+					const auto owner = entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
+					if (not entity->is_dead() and entity->genie_id == genie_id and owner and owner->get_owners().get(now) == target_owner) {
+						matches.push_back(id);
+					}
+				}
+				std::ranges::sort(matches);
+				if (pick_idx >= 0) {
+					if (static_cast<size_t>(pick_idx) < matches.size()) {
+						result.push_back(matches[static_cast<size_t>(pick_idx)]);
+					}
+				}
+				else {
+					result.insert(result.end(), matches.begin(), matches.end());
+				}
+			}
+			else if (spec_rest == "military" or spec_rest.starts_with("military:")) {
+				const int64_t pick_idx = spec_rest.size() > 9 ? std::stoll(spec_rest.substr(9)) : -1;
+				for (const auto &[id, entity] : state.get_game_entities()) {
+					const auto owner = entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
+					if (not entity->is_dead() and owner and owner->get_owners().get(now) == target_owner
+					    and entity->has_component(component_t::MOVE) and entity->has_component(component_t::ATTACK)
+					    and entity->genie_id != 83 and entity->genie_id != 293) {
+						matches.push_back(id);
+					}
+				}
+				std::ranges::sort(matches);
+				if (pick_idx >= 0) {
+					if (static_cast<size_t>(pick_idx) < matches.size()) {
+						result.push_back(matches[static_cast<size_t>(pick_idx)]);
+					}
+				}
+				else {
+					result.insert(result.end(), matches.begin(), matches.end());
+				}
+			}
+			return;
+		}
 		if (token.starts_with("genie:") or token.starts_with("enemy_genie:")) {
 			const bool enemy = token.starts_with("enemy_genie:");
 			const auto rest = token.substr(enemy ? 12 : 6);
@@ -137,7 +225,9 @@ void write_snapshot(std::ostringstream &out,
                     const GameState &state,
                     const scenario::trigger::TriggerRuntime &runtime,
                     const std::vector<std::string> &track_instances,
-                    entity_id_t last_site) {
+                    entity_id_t last_site,
+                    bool track_relics = false,
+                    const std::vector<int64_t> &extra_tracked_genies = {}) {
 	out << std::fixed << std::setprecision(2);
 	out << "=== TICK " << tick << " (t=" << now.to_double() << "s) ===\n";
 	out << "mission: " << lifecycle_name(runtime.mission_state().lifecycle())
@@ -153,18 +243,19 @@ void write_snapshot(std::ostringstream &out,
 	    << " pop=" << econ.population << "/" << econ.population_capacity << "\n";
 
 	std::map<std::pair<player_id_t, int64_t>, int64_t> counts;
-	constexpr int64_t tracked_genies[]{38, 70, 74, 83, 109, 12};
+	std::vector<int64_t> tracked_genies{38, 70, 74, 83, 109, 12};
+	tracked_genies.insert(tracked_genies.end(), extra_tracked_genies.begin(), extra_tracked_genies.end());
 	for (const auto &[id, entity] : state.get_game_entities()) {
 		if (entity->is_dead()) {
 			continue;
 		}
-		if (std::ranges::find(tracked_genies, entity->genie_id) == std::end(tracked_genies)) {
+		if (std::ranges::find(tracked_genies, entity->genie_id) == tracked_genies.end()) {
 			continue;
 		}
 		const auto owner = entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
 		if (owner) {
 			const auto pid = owner->get_owners().get(now);
-			if (pid == 0 or pid == 1) {
+			if (pid == 0 or pid == 1 or (not extra_tracked_genies.empty() and pid == 3)) {
 				++counts[{pid, entity->genie_id}];
 			}
 		}
@@ -174,6 +265,28 @@ void write_snapshot(std::ostringstream &out,
 		out << " p" << key.first << "_g" << key.second << "=" << count;
 	}
 	out << "\n";
+	if (track_relics) {
+		int64_t garrisoned = 0;
+		int64_t carrying = 0;
+		int64_t on_map = 0;
+		for (const auto &[id, entity] : state.get_game_entities()) {
+			(void)id;
+			if (entity->is_dead()) {
+				continue;
+			}
+			if (entity->is_relic()) {
+				++on_map;
+			}
+			const auto owner = entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
+			if (owner and owner->get_owners().get(now) == 0) {
+				garrisoned += entity->garrisoned_relics;
+				if (entity->carrying_relic) {
+					++carrying;
+				}
+			}
+		}
+		out << "relics[0]: garrisoned=" << garrisoned << " carrying=" << carrying << " map=" << on_map << "\n";
+	}
 
 	const nyan::fqon_t health = "de2_base.data.util.attribute.types.Health";
 	for (const auto &inst : track_instances) {
@@ -245,6 +358,14 @@ std::string run_wallace_golden(const util::Path &path,
 	if (config.has("track_instances")) {
 		for (const auto &inst : config.at("track_instances").as_array()) {
 			track_instances.push_back(inst.as_string());
+		}
+	}
+	const bool track_relics = config.has("track_relics") and config.at("track_relics").is_bool()
+		and config.at("track_relics").as_bool();
+	std::vector<int64_t> extra_tracked_genies;
+	if (config.has("extra_tracked_genies")) {
+		for (const auto &gid : config.at("extra_tracked_genies").as_array()) {
+			extra_tracked_genies.push_back(gid.as_int());
 		}
 	}
 
@@ -432,6 +553,125 @@ std::string run_wallace_golden(const util::Path &path,
 					const auto fqon = "de2_base.data.util.resource.types." + cmd.at("resource").as_string();
 					state->get_player(pid)->add_resource(fqon, cmd.at("amount").as_int());
 				}
+				else if (type == "research") {
+					const auto actors = resolve_targets(*state, cmd.at("actor"), now, last_site);
+					if (not actors.empty()) {
+						const auto actor = state->get_game_entity(actors.front());
+						const auto suffix = "." + cmd.at("tech").as_string();
+						const auto opt = std::ranges::find_if(actor->action_options, [&](const auto &o) {
+							return o.kind == ActionKind::Research and o.subject.ends_with(suffix);
+						});
+						if (opt == actor->action_options.end()) {
+							throw std::runtime_error{"Missing research option " + suffix};
+						}
+						loop->create_event("game.economy_action", commander, state, now, {
+							{"actor", actors.front()},
+							{"option", opt->id},
+							{"issuer", player_id_t{0}},
+						});
+					}
+				}
+				else if (type == "transform") {
+					const auto actors = resolve_targets(*state, cmd.at("actor"), now, last_site);
+					for (const auto aid : actors) {
+						const auto actor = state->get_game_entity(aid);
+						const auto opt = std::ranges::find_if(actor->action_options, [&](const auto &o) {
+							return o.kind == ActionKind::Transform;
+						});
+						if (opt != actor->action_options.end()) {
+							loop->create_event("game.economy_action", commander, state, now, {
+								{"actor", aid},
+								{"option", opt->id},
+								{"issuer", player_id_t{0}},
+							});
+						}
+					}
+				}
+				else if (type == "pickup_relic") {
+					const auto ids = resolve_targets(*state, cmd.at("targets"), now, last_site);
+					const auto targets = resolve_targets(*state, cmd.at("target"), now, last_site);
+					if (not ids.empty() and not targets.empty()) {
+						loop->create_event("game.send_command", commander, state, now, {
+							{"type", component::command::command_t::RELIC_PICKUP},
+							{"entity_ids", std::vector<entity_id_t>{ids.front()}},
+							{"target_id", targets.front()},
+							{"issuer", player_id_t{0}},
+						});
+					}
+				}
+				else if (type == "deposit_relic") {
+					const auto ids = resolve_targets(*state, cmd.at("targets"), now, last_site);
+					const auto targets = resolve_targets(*state, cmd.at("target"), now, last_site);
+					if (not ids.empty() and not targets.empty()) {
+						loop->create_event("game.send_command", commander, state, now, {
+							{"type", component::command::command_t::RELIC_DEPOSIT},
+							{"entity_ids", std::vector<entity_id_t>{ids.front()}},
+							{"target_id", targets.front()},
+							{"issuer", player_id_t{0}},
+						});
+					}
+				}
+				else if (type == "drop_relic") {
+					const auto ids = resolve_targets(*state, cmd.at("targets"), now, last_site);
+					if (not ids.empty()) {
+						loop->create_event("game.send_command", commander, state, now, {
+							{"type", component::command::command_t::RELIC_DROP},
+							{"entity_ids", ids},
+							{"issuer", player_id_t{0}},
+						});
+					}
+				}
+				else if (type == "tribute") {
+					const auto dst = static_cast<player_id_t>(cmd.at("target_player").as_int());
+					const auto fqon = "de2_base.data.util.resource.types." + cmd.at("resource").as_string();
+					loop->create_event("game.tribute", commander, state, now, {
+						{"source", player_id_t{0}},
+						{"target", dst},
+						{"resource", fqon},
+						{"amount", cmd.at("amount").as_int()},
+					});
+				}
+				else if (type == "attack_nearest_enemy") {
+					const auto ids = resolve_targets(*state, cmd.at("targets"), now, last_site);
+					const auto enemy_pid = static_cast<player_id_t>(cmd.has("enemy_player") ? cmd.at("enemy_player").as_int() : 1);
+					const int64_t filter_gid = cmd.has("genie_id") ? cmd.at("genie_id").as_int() : -1;
+					const bool only_military = cmd.has("only_military") and cmd.at("only_military").as_bool();
+					if (not ids.empty()) {
+						const auto lead_pos = state->get_game_entity(ids.front())
+							->try_get_component_as<component::Position>(component_t::POSITION)->get_positions().get(now);
+						double best_dist = 1e9;
+						entity_id_t best_target = 0;
+						for (const auto &[eid, entity] : state->get_game_entities()) {
+							if (entity->is_dead()) {
+								continue;
+							}
+							const auto owner = entity->try_get_component_as<component::Ownership>(component_t::OWNERSHIP);
+							if (not owner or owner->get_owners().get(now) != enemy_pid) {
+								continue;
+							}
+							if (filter_gid >= 0 and entity->genie_id != filter_gid) {
+								continue;
+							}
+							if (only_military and (not entity->has_component(component_t::ATTACK) or entity->genie_id == 83 or entity->genie_id == 293)) {
+								continue;
+							}
+							const auto epos = entity->try_get_component_as<component::Position>(component_t::POSITION)->get_positions().get(now);
+							const double d = std::hypot((epos.ne - lead_pos.ne).to_double(), (epos.se - lead_pos.se).to_double());
+							if (d < best_dist or (d == best_dist and eid < best_target)) {
+								best_dist = d;
+								best_target = eid;
+							}
+						}
+						if (best_target != 0) {
+							loop->create_event("game.send_command", commander, state, now, {
+								{"type", component::command::command_t::ATTACK},
+								{"entity_ids", ids},
+								{"target_id", best_target},
+								{"issuer", player_id_t{0}},
+							});
+						}
+					}
+				}
 				else {
 					throw std::runtime_error{"Unsupported wallace golden command: " + type};
 				}
@@ -447,7 +687,7 @@ std::string run_wallace_golden(const util::Path &path,
 		record(4);
 
 		if (snapshot_ticks.contains(tick)) {
-			write_snapshot(out, tick, now, *state, *runtime, track_instances, last_site);
+			write_snapshot(out, tick, now, *state, *runtime, track_instances, last_site, track_relics, extra_tracked_genies);
 			if (config.has("ai")) {
 				out << simulation->ai_snapshot(now);
 			}

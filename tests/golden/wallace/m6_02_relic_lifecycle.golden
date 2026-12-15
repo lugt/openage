@@ -1,0 +1,48 @@
+=== TICK 1 (t=1.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=500 Wood=500 Stone=500 Gold=500 pop=21/30
+tracked_counts: p0_g12=1 p0_g70=5 p0_g83=5 p0_g109=1 p1_g12=1 p1_g70=5 p1_g83=2 p1_g109=1
+relics[0]: garrisoned=0 carrying=0 map=3
+unit[object_3563]: owner=0 hp=2100/2100 pos=(93.50,60.50) dead=0
+unit[object_3564]: owner=0 hp=30/30 pos=(91.50,63.50) dead=0
+unit[object_3351]: owner=2 hp=30/30 pos=(86.50,68.50) dead=0
+=== TICK 15 (t=15.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=500 Wood=500 Stone=500 Gold=500 pop=21/30
+tracked_counts: p0_g12=1 p0_g70=5 p0_g83=5 p0_g109=1 p1_g12=1 p1_g70=5 p1_g83=2 p1_g109=1
+relics[0]: garrisoned=0 carrying=1 map=2
+unit[object_3563]: owner=0 hp=2100/2100 pos=(93.50,60.50) dead=0
+unit[object_3564]: owner=0 hp=30/30 pos=(89.85,65.15) dead=0
+unit[object_3351]: missing=1
+=== TICK 18 (t=18.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=500 Wood=500 Stone=500 Gold=500 pop=21/30
+tracked_counts: p0_g12=1 p0_g70=5 p0_g83=5 p0_g109=1 p1_g12=1 p1_g70=5 p1_g83=2 p1_g109=1
+relics[0]: garrisoned=0 carrying=0 map=3
+unit[object_3563]: owner=0 hp=2100/2100 pos=(93.50,60.50) dead=0
+unit[object_3564]: owner=0 hp=30/30 pos=(90.35,64.65) dead=0
+unit[object_3351]: missing=1
+=== TICK 42 (t=42.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=500 Wood=500 Stone=500 Gold=508 pop=21/30
+tracked_counts: p0_g12=1 p0_g70=5 p0_g83=5 p0_g109=1 p1_g12=1 p1_g70=5 p1_g83=2 p1_g109=1
+relics[0]: garrisoned=1 carrying=0 map=2
+unit[object_3563]: owner=0 hp=2100/2100 pos=(93.50,60.50) dead=0
+unit[object_3564]: owner=0 hp=30/30 pos=(91.72,62.28) dead=0
+unit[object_3351]: missing=1
+=== TICK 62 (t=62.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=500 Wood=500 Stone=500 Gold=518 pop=21/30
+tracked_counts: p0_g12=1 p0_g70=5 p0_g83=5 p0_g109=1 p1_g12=1 p1_g70=5 p1_g83=2 p1_g109=1
+relics[0]: garrisoned=1 carrying=0 map=2
+unit[object_3563]: owner=0 hp=2100/2100 pos=(93.50,60.50) dead=0
+unit[object_3564]: owner=0 hp=30/30 pos=(91.72,62.28) dead=0
+unit[object_3351]: missing=1
+=== TICK 65 (t=65.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=500 Wood=500 Stone=500 Gold=520 pop=21/30
+tracked_counts: p0_g12=1 p0_g70=5 p0_g83=5 p0_g109=1 p1_g12=1 p1_g70=5 p1_g83=2 p1_g109=1
+relics[0]: garrisoned=1 carrying=0 map=2
+unit[object_3563]: owner=0 hp=2100/2100 pos=(93.50,60.50) dead=0
+unit[object_3564]: owner=0 hp=30/30 pos=(91.72,62.28) dead=0
+unit[object_3351]: missing=1

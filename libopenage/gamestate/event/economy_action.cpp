@@ -714,6 +714,9 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		game->set_action_feedback(owner,
 		                          success ? "Completed" : "Could not complete the order. Resources returned.",
 		                          not success);
+		if (success and this->on_change) {
+			this->on_change(at);
+		}
 		return;
 	}
 	const auto owner = params.get("issuer", player_id_t{});
@@ -1125,15 +1128,18 @@ void EconomyActionHandler::invoke(openage::event::EventLoop &loop,
 		queue.push_back(Job{owner, *option, population, start_now ? at : time::time_t{0}, start_now ? delay : 0.0, token});
 		queue_size = queue.size();
 	}
-	if (start_now) {
-		loop.create_event("game.economy_action", target, state, at + time::time_t::from_double(delay),
-		                  {{"actor", id}, {"finish", true}, {"token", token}});
-		feedback(option->kind == ActionKind::Research ? "Research in progress." : "Training in progress.");
+		if (start_now) {
+			loop.create_event("game.economy_action", target, state, at + time::time_t::from_double(delay),
+			                  {{"actor", id}, {"finish", true}, {"token", token}});
+			feedback(option->kind == ActionKind::Research ? "Research in progress." : "Training in progress.");
+		}
+		else {
+			feedback("Queued (" + std::to_string(queue_size) + " in queue).");
+		}
+		if (this->on_change) {
+			this->on_change(at);
+		}
 	}
-	else {
-		feedback("Queued (" + std::to_string(queue_size) + " in queue).");
-	}
-}
 
 void EconomyActionHandler::setup_event(const std::shared_ptr<openage::event::Event> &,
                                        const std::shared_ptr<openage::event::State> &) {}

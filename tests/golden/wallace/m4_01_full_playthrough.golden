@@ -1,0 +1,27 @@
+=== TICK 1 (t=1.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=450 Wood=200 Stone=200 Gold=250 pop=15/35
+tracked_counts: p0_g12=1 p0_g70=6 p0_g74=8 p0_g83=5 p0_g109=1
+unit[object_8175]: owner=0 hp=2400/2400 pos=(59.00,50.00) dead=0
+unit[object_8274]: owner=0 hp=1200/1200 pos=(66.50,53.50) dead=0
+=== TICK 130 (t=130.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=60 Wood=0 Stone=200 Gold=200 pop=15/35
+tracked_counts: p0_g12=1 p0_g70=6 p0_g74=8 p0_g83=5 p0_g109=1
+unit[object_8175]: owner=0 hp=2400/2400 pos=(59.00,50.00) dead=0
+unit[object_8274]: owner=0 hp=1200/1200 pos=(66.50,53.50) dead=0
+last_site: progress=100 builders=0
+=== TICK 320 (t=320.00s) ===
+mission: RUNNING | victory=0 | defeat=0
+resources[0]: Food=113 Wood=0 Stone=200 Gold=120 pop=18/35
+tracked_counts: p0_g12=1 p0_g70=6 p0_g74=8 p0_g83=6 p0_g109=1 p1_g38=1 p1_g74=2
+unit[object_8175]: owner=0 hp=2400/2400 pos=(59.00,50.00) dead=0
+unit[object_8274]: owner=0 hp=1500/1500 pos=(66.50,53.50) dead=0
+last_site: progress=100 builders=0
+=== TICK 540 (t=540.00s) ===
+mission: VICTORY | victory=1 | defeat=0
+resources[0]: Food=250 Wood=0 Stone=200 Gold=120 pop=18/35
+tracked_counts: p0_g12=1 p0_g70=6 p0_g74=8 p0_g83=6 p0_g109=1
+unit[object_8175]: owner=0 hp=2400/2400 pos=(59.00,50.00) dead=0
+unit[object_8274]: owner=0 hp=1500/1500 pos=(66.50,53.50) dead=0
+last_site: progress=100 builders=0

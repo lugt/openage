@@ -362,3 +362,73 @@ def test_missing_checker_fails_loudly_instead_of_passing(
 	assert rc == expected_rc, out
 	# It must abort BEFORE launching the engine (no fake-engine output).
 	assert "fake engine" not in out
+
+
+def test_tree_facet_rotation_maps_all_variants_without_clamping():
+	"""Static multi-variant props map facet indices 1-to-1 to sprite angles."""
+	import math
+	import sys
+
+	ww_mvp_dir = str(REPO / "assets" / "nyan" / "ww_mvp")
+	if ww_mvp_dir not in sys.path:
+		sys.path.insert(0, ww_mvp_dir)
+	import original_scene  # noqa: E402
+
+	tree_def = {"facet_count": 42}
+	mapped_degs = [
+		round(math.degrees(original_scene._placement_rotation(
+			{"initial_animation_frame": facet, "rotation": float(facet)},
+			tree_def,
+		))) % 360
+		for facet in range(42)
+	]
+	expected_degs = [int((270 + facet * 360 / 42) % 360) for facet in range(42)]
+	assert mapped_degs == expected_degs
+	assert len(set(mapped_degs)) == 42
+
+	# Moving units keep their original radian rotation untouched.
+	assert original_scene._placement_rotation({"rotation": 1.25}, {}) == pytest.approx(1.25)
+
+
+def test_collect_sld_layers_and_composite_sprite(tmp_path):
+	"""Composite-only graphics resolve delta SLD layers with shifted anchors."""
+	import sys
+
+	ww_mvp_dir = str(REPO / "assets" / "nyan" / "ww_mvp")
+	if ww_mvp_dir not in sys.path:
+		sys.path.insert(0, ww_mvp_dir)
+	import original_scene  # noqa: E402
+
+	gfx_dir = tmp_path / "resources/_common/drs/graphics"
+	gfx_dir.mkdir(parents=True)
+	(gfx_dir / "gate_main.sld").write_bytes(b"main")
+	(gfx_dir / "gate_flag.sld").write_bytes(b"flag")
+
+	graphics = [
+		{
+			"id": 0,
+			"file_name": "R",
+			"layer": 20,
+			"frame_count": 1,
+			"angle_count": 1,
+			"deltas": [
+				{"graphic_id": 1, "offset_x": 0, "offset_y": 0, "display_angle": -1},
+				{"graphic_id": 2, "offset_x": 72, "offset_y": -151, "display_angle": -1},
+				{"graphic_id": 2, "offset_x": 10, "offset_y": 10, "display_angle": 3},
+			],
+		},
+		{"id": 1, "file_name": "gate_main", "layer": 20, "frame_count": 1, "angle_count": 1},
+		{"id": 2, "file_name": "gate_flag", "layer": 20, "frame_count": 4, "angle_count": 1},
+	]
+	assert original_scene._has_sld(tmp_path, graphics, 0) is True
+	layers = original_scene._collect_sld_layers(tmp_path, graphics, 0)
+	assert [(g["id"], ox, oy) for g, ox, oy in layers] == [(1, 0, 0), (2, 72, -151)]
+
+	# Also verify real multi-layer War Galley sprite when converted shared graphics exist.
+	galley_sprite = REPO / "assets/converted/campaigns/_shared/original_entity_graphics/graphic_4013.sprite"
+	if galley_sprite.is_file():
+		txt = galley_sprite.read_text(encoding="utf-8")
+		assert 'texture 0 "' in txt and 'texture 1 "' in txt
+		assert "layer 0 " in txt and "layer 1 " in txt
+
+

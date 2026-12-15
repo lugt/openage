@@ -68,6 +68,7 @@ public:
 	bool is_research_queued(player_id_t player, const nyan::fqon_t &subject) const;
 	/** Cancel all queued and active jobs owned by \p player (e.g. upon resignation). */
 	void cancel_player_jobs(player_id_t player);
+	void set_on_change(std::function<void(time::time_t)> callback) { this->on_change = std::move(callback); }
 
 	/** Production job as submitted, including its paid costs and completion token. */
 	struct Job {
@@ -97,6 +98,7 @@ private:
 	mutable std::mutex jobs_mutex;
 	std::unordered_map<entity_id_t, std::deque<Job>> jobs;
 	uint64_t next_token = 1;
+	std::function<void(time::time_t)> on_change;
 };
 
 } // namespace event

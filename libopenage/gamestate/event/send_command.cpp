@@ -183,6 +183,11 @@ void SendCommandHandler::invoke(openage::event::EventLoop &loop,
 		    and command_type != component::command::command_t::DISEMBARK) {
 			++entity->transport_order;
 		}
+		if (command_type != component::command::command_t::RELIC_PICKUP
+		    and command_type != component::command::command_t::RELIC_DEPOSIT
+		    and command_type != component::command::command_t::RELIC_DROP) {
+			++entity->relic_order;
+		}
 	}
 	if (command_type == component::command::command_t::EMBARK) {
 		const auto transport_id = params.get("target_id", gamestate::entity_id_t{0});
@@ -249,6 +254,26 @@ void SendCommandHandler::invoke(openage::event::EventLoop &loop,
 				trade_params.emplace("issuer", issuer);
 			}
 			loop.create_event("game.trade", target, state, time, trade_params);
+		}
+		return;
+	}
+	if (command_type == component::command::command_t::RELIC_PICKUP
+	    or command_type == component::command::command_t::RELIC_DEPOSIT
+	    or command_type == component::command::command_t::RELIC_DROP) {
+		const auto target_id = params.get("target_id", gamestate::entity_id_t{0});
+		const std::string action =
+			command_type == component::command::command_t::RELIC_PICKUP  ? "pickup" :
+			command_type == component::command::command_t::RELIC_DEPOSIT ? "deposit" : "drop";
+		for (auto id : ids) {
+			openage::event::EventHandler::param_map::map_t relic_params{
+				{"action", action},
+				{"monk_id", id},
+				{"target_id", target_id},
+			};
+			if (has_issuer) {
+				relic_params.emplace("issuer", issuer);
+			}
+			loop.create_event("game.relic", target, state, time, relic_params);
 		}
 		return;
 	}

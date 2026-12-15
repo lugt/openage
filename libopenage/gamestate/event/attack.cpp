@@ -233,6 +233,7 @@ void AttackHandler::invoke(openage::event::EventLoop &loop,
 					auto attacker_owner = entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
 					auto target_owner = target_entity->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
 					if (not attacker_owner or not target_owner
+					    or entity->carrying_relic
 					    or target_entity->has_component(component::component_t::BUILD)
 					    or target_entity->definition.ends_with(".Monk")
 					    or target_owner->get_owners().get(time) == attacker_owner->get_owners().get(time)) {
@@ -573,7 +574,7 @@ void HealHandler::invoke(openage::event::EventLoop &loop,
 		auto healer = gstate->get_game_entity(healer_id);
 		auto healer_pos_comp = healer->try_get_component_as<component::Position>(component::component_t::POSITION);
 		auto healer_owner = healer->try_get_component_as<component::Ownership>(component::component_t::OWNERSHIP);
-		if (healer->is_dead() or not healer->heal_ability or not healer_pos_comp or not healer_owner
+		if (healer->is_dead() or healer->carrying_relic or not healer->heal_ability or not healer_pos_comp or not healer_owner
 		    or healer_owner->get_owners().get(time) != patient_owner->get_owners().get(time)
 		    or patient->has_component(component::component_t::BUILD)) {
 			continue;

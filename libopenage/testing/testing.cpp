@@ -15,6 +15,7 @@ import openage.gamestate.ai;
 import openage.gamestate.commerce;
 import openage.gamestate.island_map;
 import openage.gamestate.naval;
+import openage.gamestate.relic;
 import openage.gamestate.replay;
 import openage.gamestate.wildlife;
 
@@ -148,6 +149,10 @@ void island_topology_and_detection() {
 
 void water_dock_fishing_and_transport() {
 	gamestate::naval::tests::water_dock_fishing_and_transport();
+}
+
+void relic_pickup_deposit_gold_and_drop() {
+	gamestate::relic::tests::relic_pickup_deposit_gold_and_drop();
 }
 
 void market_trade_tribute_and_resign() {

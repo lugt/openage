@@ -865,6 +865,22 @@ void Presenter::init_input() {
 						start_disembark();
 						return;
 					}
+					if (option == QStringLiteral("command.drop_relic")) {
+						this->simulation->submit_player_event("game.send_command", this->time_loop->get_clock()->get_time(), {
+							{"type", gamestate::component::command::command_t::RELIC_DROP},
+							{"issuer", gamestate::player_id_t{this->game_controller->get_controlled()}},
+							{"entity_ids", selected},
+						});
+						return;
+					}
+					if (option == QStringLiteral("command.ungarrison_relic")) {
+						this->simulation->submit_player_event("game.relic", this->time_loop->get_clock()->get_time(), {
+							{"action", std::string{"ungarrison"}},
+							{"target_id", selected.front()},
+							{"issuer", gamestate::player_id_t{this->game_controller->get_controlled()}},
+						});
+						return;
+					}
 					this->pending_disembark.reset();
 					if (option == QStringLiteral("command.repair")) {
 						this->pending_build.reset();
@@ -1525,7 +1541,8 @@ void Presenter::update_campaign_map() {
 		if (this->mission_hud->map_units()) {
 			for (const auto &marker : view->entities) {
 				const auto stance = state->get_stance(viewer, marker.owner);
-				const QColor color = stance == gamestate::DiplomaticStance::Self ? QColor("#79b9ff")
+				const QColor color = marker.is_relic                            ? QColor("#ffffff")
+				                   : stance == gamestate::DiplomaticStance::Self ? QColor("#79b9ff")
 				                   : stance == gamestate::DiplomaticStance::Ally ? QColor("#a3e08b")
 				                   : stance == gamestate::DiplomaticStance::Enemy ? QColor("#ff6c59") : QColor("#ebcf80");
 				painter.fillRect(static_cast<int>((std::floor(marker.x) + 0.5) * map_size / view->width) - 2,
@@ -1730,6 +1747,15 @@ void Presenter::render() {
 								actions.append(QVariantMap{{"id", "command.unload"}, {"name", QObject::tr("Unload All")},
 								                           {"command", true}, {"enabled", true}});
 							}
+						}
+						if (entity->is_monk() and entity->carrying_relic) {
+							actions.append(QVariantMap{{"id", "command.drop_relic"}, {"name", QObject::tr("Drop Relic")},
+							                           {"command", true}, {"enabled", true}});
+						}
+						if (entity->is_monastery() and entity->garrisoned_relics > 0) {
+							actions.append(QVariantMap{{"id", "command.ungarrison_relic"},
+							                           {"name", QObject::tr("Ungarrison Relic (%1)").arg(entity->garrisoned_relics)},
+							                           {"command", true}, {"enabled", true}});
 						}
 						if (entity->repair_ability) {
 							actions.append(QVariantMap{{"id", "command.repair"}, {"name", QObject::tr("Repair")},

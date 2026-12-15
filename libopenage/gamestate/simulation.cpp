@@ -45,6 +45,7 @@ import openage.gamestate.ai;
 import openage.gamestate.ai.telemetry;
 import openage.gamestate.commerce;
 import openage.gamestate.naval;
+import openage.gamestate.relic;
 import openage.gamestate.replay;
 import openage.gamestate.wildlife;
 
@@ -806,7 +807,7 @@ void GameSimulation::init_event_handlers() {
 	auto manager_handler = std::make_shared<gamestate::event::ProcessCommandHandler>();
 	auto attack_handler = std::make_shared<gamestate::event::AttackHandler>();
 	auto apply_discrete_effect_handler = std::make_shared<gamestate::event::ApplyDiscreteEffectHandler>();
-	auto death_handler = std::make_shared<gamestate::event::DeathEventHandler>();
+	auto death_handler = std::make_shared<gamestate::event::DeathEventHandler>(this->entity_factory);
 	this->removal_handler = std::make_shared<gamestate::event::RemovalEventHandler>();
 	auto wait_handler = std::make_shared<gamestate::event::WaitHandler>();
 	auto notify_move = [this](entity_id_t entity, time::time_t at) {
@@ -832,6 +833,12 @@ void GameSimulation::init_event_handlers() {
 	this->event_loop->add_event_handler(std::make_shared<gamestate::event::ConstructionHandler>());
 	this->economy_handler = std::make_shared<gamestate::event::EconomyActionHandler>(this->entity_factory);
 	this->event_loop->add_event_handler(this->economy_handler);
+	auto notify_trigger = [this](time::time_t at) {
+		if (this->trigger_runtime and this->trigger_runtime->original_scenario()) {
+			this->trigger_runtime->original_scenario()->changed(at);
+		}
+	};
+	this->economy_handler->set_on_change(notify_trigger);
 	this->event_loop->add_event_handler(std::make_shared<gamestate::event::GatherHandler>(
 		[this](GameState &state, player_id_t owner, time::time_t at) {
             if (this->trigger_runtime and this->trigger_runtime->original_scenario()) {
@@ -857,12 +864,9 @@ void GameSimulation::init_event_handlers() {
 	this->event_loop->add_event_handler(waypoint_handler);
 	this->event_loop->add_event_handler(movement_arrived_handler);
 	this->event_loop->add_event_handler(group_move_handler);
-	auto notify_trigger = [this](time::time_t at) {
-		if (this->trigger_runtime and this->trigger_runtime->original_scenario()) {
-			this->trigger_runtime->original_scenario()->changed(at);
-		}
-	};
 	this->event_loop->add_event_handler(std::make_shared<naval::TransportHandler>(this->entity_factory, notify_trigger));
+	this->event_loop->add_event_handler(std::make_shared<relic::RelicHandler>(this->entity_factory, notify_trigger));
+	this->event_loop->add_event_handler(std::make_shared<relic::RelicIncomeHandler>(notify_trigger));
 	this->event_loop->add_event_handler(std::make_shared<commerce::MarketExchangeHandler>(notify_trigger));
 	this->event_loop->add_event_handler(std::make_shared<commerce::TradeHandler>(notify_trigger));
 	this->event_loop->add_event_handler(std::make_shared<commerce::TributeHandler>(notify_trigger));
@@ -915,7 +919,14 @@ void GameSimulation::wire_trigger_data(const std::string &mission_pack_dir) {
 		this->trigger_runtime->add_trigger(td);
 	}
 
-    if (auto original = this->trigger_runtime->original_scenario()) original->initialize();
+    if (auto original = this->trigger_runtime->original_scenario()) {
+        if (this->economy_handler) {
+            original->set_research_queued_fn([econ = this->economy_handler](player_id_t pid, const nyan::fqon_t &tech) {
+                return econ->is_research_queued(pid, tech);
+            });
+        }
+        original->initialize();
+    }
 
 	if (pack.source == "standard-game") {
 		this->trigger_runtime->mission_state().set_instruction(

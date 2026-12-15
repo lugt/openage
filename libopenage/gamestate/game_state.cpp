@@ -552,7 +552,7 @@ std::shared_ptr<VisibilitySnapshot> GameState::build_visibility_for_viewer(playe
 			}
 			const auto current = entry.pos->get_positions().get(at);
 			const auto entity_owner = entry.owner->get_owners().get(at);
-			snapshot->entities.push_back({id, entity_owner, current.ne.to_double(), current.se.to_double()});
+			snapshot->entities.push_back({id, entity_owner, current.ne.to_double(), current.se.to_double(), entity->is_relic()});
 		}
 		std::ranges::sort(snapshot->entities, {}, &VisibleEntity::id);
 		return snapshot;
@@ -634,7 +634,7 @@ std::shared_ptr<VisibilitySnapshot> GameState::build_visibility_for_viewer(playe
 		const auto owner = entry.owner->get_owners().get(at);
 		if ((alive and owner == viewer)
 		    or snapshot->at(std::floor(mx), std::floor(my)) == TileVisibility::Visible) {
-			snapshot->entities.push_back({id, owner, mx, my});
+			snapshot->entities.push_back({id, owner, mx, my, entity->is_relic()});
 		}
 	}
 	std::ranges::sort(snapshot->entities, {}, &VisibleEntity::id);
@@ -748,9 +748,10 @@ void GameState::update_visibility(time::time_t at) {
 			}
 			for (const size_t source_idx : indices) {
 				const auto &source = sources[source_idx];
-				const auto [id, owner, x, y] = source.entity;
+				const auto [id, owner, x, y, is_relic_marker] = source.entity;
 				(void)id;
 				(void)owner;
+				(void)is_relic_marker;
 				const double radius = std::min(source.radius, std::hypot(size[0], size[1]));
 				const double radius_squared = radius * radius;
 				const auto x0 = std::max<int64_t>(0, std::floor(x - radius));

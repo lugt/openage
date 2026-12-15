@@ -3,6 +3,7 @@
 from dataclasses import replace
 import gzip
 import json
+import math
 from pathlib import Path
 
 from openage.convert.value_object.conversion.aoc import internal_nyan_names as names
@@ -16,7 +17,7 @@ from original_map import convert_terrain
 
 PREFIX = 'ww_mvp.campaign.william_wallace.original_entities'
 RESOURCE_NAMES = ('Food', 'Wood', 'Stone', 'Gold')
-GAMEPLAY_METADATA_VERSION = 3
+GAMEPLAY_METADATA_VERSION = 7
 _LOOKUP_MODULES = (names, fgt_names, ak_names, raj_names, de2_names)
 
 
@@ -39,6 +40,27 @@ def _de2_tech_lookups():
     return _merge_lookup('TECH_GROUP_LOOKUPS')
 
 
+def _resolve_tech_fqons(base: Path, tech_lookups: dict[int, tuple[str, str]]) -> dict[int, str]:
+    """Resolve tech genie IDs to their actual de2_base FQONs (including unit/building upgrades)."""
+    upgrade_by_stem = {}
+    generic_entities = base / "data" / "game_entity" / "generic"
+    if generic_entities.is_dir():
+        for path in generic_entities.glob("*/*.nyan"):
+            if path.stem != path.parent.name:
+                upgrade_by_stem[path.stem] = (
+                    f"de2_base.data.game_entity.generic.{path.parent.name}.{path.stem}"
+                )
+    resolved = {}
+    for identifier, (name, folder) in tech_lookups.items():
+        if (base / "data" / "tech" / "generic" / folder / f"{folder}.nyan").is_file():
+            resolved[identifier] = f"de2_base.data.tech.generic.{folder}.{folder}.{name}"
+        elif folder in upgrade_by_stem:
+            resolved[identifier] = f"{upgrade_by_stem[folder]}.{name}"
+        else:
+            resolved[identifier] = f"de2_base.data.tech.generic.{folder}.{folder}.{name}"
+    return resolved
+
+
 def _de2_entity_lookups():
     """Merge AoC/HD/DE2 static entity lookups for converted de2_base FQON resolution."""
     lookup = _merge_lookup('UNIT_LINE_LOOKUPS') | _merge_lookup('BUILDING_LINE_LOOKUPS') | _merge_lookup('AMBIENT_GROUP_LOOKUPS')
@@ -51,11 +73,50 @@ def _de2_entity_lookups():
     return lookup
 
 
+def _collect_sld_layers(
+    original: Path,
+    graphics: list,
+    graphic_id: int,
+    *,
+    _offset_x: int = 0,
+    _offset_y: int = 0,
+    _depth: int = 0,
+    _visited: set[int] | None = None,
+) -> list[tuple[dict, int, int]]:
+    """Resolve one graphic (and its angle-invariant deltas) into (sub_graphic, ox, oy) SLD layers."""
+    if not (0 <= graphic_id < len(graphics)) or not graphics[graphic_id] or _depth > 2:
+        return []
+    visited = set() if _visited is None else _visited
+    if graphic_id in visited:
+        return []
+    visited = visited | {graphic_id}
+
+    graphic = graphics[graphic_id]
+    gfx_dir = original / "resources/_common/drs/graphics"
+    layers: list[tuple[dict, int, int]] = []
+    file_name = graphic.get("file_name") or ""
+    if file_name and file_name != "None" and (gfx_dir / f"{file_name}.sld").is_file():
+        layers.append((graphic, _offset_x, _offset_y))
+
+    for delta in graphic.get("deltas") or []:
+        if delta.get("display_angle", -1) >= 0:
+            continue
+        layers.extend(
+            _collect_sld_layers(
+                original,
+                graphics,
+                int(delta.get("graphic_id", -1)),
+                _offset_x=_offset_x + int(delta.get("offset_x", 0)),
+                _offset_y=_offset_y + int(delta.get("offset_y", 0)),
+                _depth=_depth + 1,
+                _visited=visited,
+            )
+        )
+    return layers
+
+
 def _has_sld(original, graphics, graphic_id):
-    return (
-        0 <= graphic_id < len(graphics)
-        and (original / 'resources/_common/drs/graphics' / (graphics[graphic_id]['file_name'] + '.sld')).is_file()
-    )
+    return bool(_collect_sld_layers(original, graphics, graphic_id))
 
 
 def _command_categories(units):
@@ -172,7 +233,7 @@ def _animal_definition(identifier, unit, kind, original, graphics, media):
     for role, graphic_id in roles:
         if graphic_id < 0 or not _has_sld(original, graphics, graphic_id):
             raise ValueError(f"Missing {role} graphic for original animal {identifier}")
-        sprite = _sprite(original, graphics[graphic_id], media)
+        sprite = _sprite(original, graphics[graphic_id], media, graphics=graphics)
         base = f"{parent}.{role}" if role != "Attack" else "militia.Militia.Attack"
         lines.extend(
             ("", f"    {role}({base}):", "        Ability.properties = {property.Animated: Animated}")
@@ -294,7 +355,7 @@ def _unit_definition(identifier, unit, units, original, graphics, media):
             )
         )
         if _has_sld(original, graphics, proj_graphic):
-            proj_sprite = _sprite(original, graphics[proj_graphic], media)
+            proj_sprite = _sprite(original, graphics[proj_graphic], media, graphics=graphics)
             lines.extend(
                 (
                     "        Ability.properties = {property.Animated: Animated}",
@@ -371,7 +432,7 @@ def _unit_definition(identifier, unit, units, original, graphics, media):
         roles.append(("Attack", attack_id if _has_sld(original, graphics, attack_id) else standing_id))
 
     for role, graphic_id in roles:
-        sprite = _sprite(original, graphics[graphic_id], media)
+        sprite = _sprite(original, graphics[graphic_id], media, graphics=graphics)
         base = "ability.Idle" if role == "Idle" else f"{base_parent}.{role}"
         lines.extend(
             ("", f"    {role}({base}):", "        Ability.properties = {property.Animated: Animated}")
@@ -482,7 +543,7 @@ def _building_definition(identifier, unit, original, graphics, media):
     if has_death:
         roles.append(("Death", death_id))
     for role, graphic_id in roles:
-        sprite = _sprite(original, graphics[graphic_id], media)
+        sprite = _sprite(original, graphics[graphic_id], media, graphics=graphics)
         base = "ability.Idle" if role == "Idle" else "house.House.Death"
         lines.extend(
             (
@@ -526,32 +587,15 @@ def _building_definition(identifier, unit, original, graphics, media):
     return lines
 
 
-def _sprite(original, graphic, destination, stem=None):
-    """Convert one original atlas at a time, then release all decoded frames."""
-    from openage.convert.entity_object.export.formats.sprite_metadata import LayerMode, SpriteMetadata
-    from openage.convert.entity_object.export.formats.texture_metadata import TextureMetadata
+def _decode_sld_atlas(sld_bytes: bytes, graphic: dict):
+    """Decode an SLD byte blob into a merged Texture, clamped (frames, angles), and metadata."""
     from openage.convert.entity_object.export.texture import Texture
     from openage.convert.processor.export.texture_merge import merge_frames
     from openage.convert.value_object.read.media.sld import SLD
-    from openage.util.export_cache import ExportCache
-    from inspect import getfile, getmodule, getsource
 
-    stem = stem or f"graphic_{graphic['id']}"
-    output = destination / f'{stem}.sprite'
-    source = original / 'resources/_common/drs/graphics' / (graphic['file_name'] + '.sld')
-    data = source.read_bytes()
-    version = getsource(_sprite).encode("utf-8")
-    for implementation in (getfile(SpriteMetadata), getfile(TextureMetadata),
-                           getmodule(merge_frames).__file__, getmodule(SLD).__file__):
-        version += Path(implementation).read_bytes()
-    # Frame counts and angle metadata can change independently of the SLD.
-    version += json.dumps(graphic, sort_keys=True).encode('utf-8')
-    cache = ExportCache(data, [output, output.with_suffix('.png'), output.with_suffix('.texture')], version)
-    if cache.valid():
-        return f'./original_entity_graphics/{stem}.sprite'
-    texture = Texture(SLD(data))
-    frames = max(1, graphic['frame_count'])
-    angles = max(1, graphic['angle_count'])
+    texture = Texture(SLD(sld_bytes))
+    frames = max(1, graphic["frame_count"])
+    angles = max(1, graphic["angle_count"])
     expected = frames * angles
     if len(texture.frames) < expected:
         available = len(texture.frames)
@@ -567,34 +611,206 @@ def _sprite(original, graphic, destination, stem=None):
         expected = frames * angles
     del texture.frames[expected:]
     merge_frames(texture)
-    metadata = texture.get_metadata()
-    texture.image_data.get_pil_image().save(destination / f'{stem}.png')
-    descriptor = TextureMetadata(str(destination), f'{stem}.texture')
-    descriptor.set_imagefile(f'{stem}.png')
-    descriptor.set_size(*metadata['size'])
-    descriptor.set_pxformat()
-    for frame in metadata['subtex_metadata']:
-        descriptor.add_subtex(frame['x'], frame['y'], frame['w'], frame['h'], frame['cx'], frame['cy'])
-    (destination / f'{stem}.texture').write_text(descriptor.dump())
-    sprite = SpriteMetadata(str(destination), f'{stem}.sprite')
-    sprite.add_texture(0, f'{stem}.texture')
-    sequence_type = graphic.get('sequence_type', 0)
-    frame_duration = graphic.get('frame_duration') or 0.0
+    return texture, frames, angles, texture.get_metadata()
+
+
+def _layer_mode(graphic: dict, frames: int):
+    from openage.convert.entity_object.export.formats.sprite_metadata import LayerMode
+
+    sequence_type = graphic.get("sequence_type", 0)
+    frame_duration = graphic.get("frame_duration") or 0.0
     if frames <= 1 or sequence_type == 0x00 or frame_duration <= 0.0:
-        layer_mode = LayerMode.OFF
-    elif sequence_type & 0x08:
-        layer_mode = LayerMode.ONCE
-    else:
-        layer_mode = LayerMode.LOOP
-    sprite.add_layer(0, layer_mode, position=graphic['layer'], time_per_frame=frame_duration or None)
-    for direction in range(angles):
-        angle = int((270 + direction * 360 / angles) % 360)
+        return LayerMode.OFF, None
+    if sequence_type & 0x08:
+        return LayerMode.ONCE, frame_duration
+    return LayerMode.LOOP, frame_duration
+
+
+def _sprite(original, graphic, destination, stem=None, graphics=None):
+    """Convert one original graphic (or multi-layer delta composite) to .sprite/.texture/.png."""
+    from openage.convert.entity_object.export.formats.sprite_metadata import SpriteMetadata
+    from openage.convert.entity_object.export.formats.texture_metadata import TextureMetadata
+    from openage.convert.processor.export.texture_merge import merge_frames
+    from openage.convert.value_object.read.media.sld import SLD
+    from openage.util.export_cache import ExportCache
+    from inspect import getfile, getmodule, getsource
+
+    stem = stem or f"graphic_{graphic['id']}"
+    output = destination / f"{stem}.sprite"
+    gfx_dir = original / "resources/_common/drs/graphics"
+    layers = _collect_sld_layers(original, graphics, graphic["id"]) if graphics is not None else [(graphic, 0, 0)]
+    if not layers:
+        raise FileNotFoundError(gfx_dir / (graphic["file_name"] + ".sld"))
+
+    version = getsource(_collect_sld_layers).encode("utf-8") + getsource(_sprite).encode("utf-8")
+    for implementation in (
+        getfile(SpriteMetadata),
+        getfile(TextureMetadata),
+        getmodule(merge_frames).__file__,
+        getmodule(SLD).__file__,
+    ):
+        version += Path(implementation).read_bytes()
+
+    if len(layers) == 1 and layers[0][1] == 0 and layers[0][2] == 0:
+        single_g = layers[0][0]
+        data = (gfx_dir / (single_g["file_name"] + ".sld")).read_bytes()
+        version += json.dumps(single_g, sort_keys=True).encode("utf-8")
+        cache = ExportCache(data, [output, output.with_suffix(".png"), output.with_suffix(".texture")], version)
+        if cache.valid():
+            return f"./original_entity_graphics/{stem}.sprite"
+        texture, frames, angles, metadata = _decode_sld_atlas(data, single_g)
+        texture.image_data.get_pil_image().save(destination / f"{stem}.png")
+        descriptor = TextureMetadata(str(destination), f"{stem}.texture")
+        descriptor.set_imagefile(f"{stem}.png")
+        descriptor.set_size(*metadata["size"])
+        descriptor.set_pxformat()
+        for frame in metadata["subtex_metadata"]:
+            descriptor.add_subtex(frame["x"], frame["y"], frame["w"], frame["h"], frame["cx"], frame["cy"])
+        (destination / f"{stem}.texture").write_text(descriptor.dump())
+        sprite = SpriteMetadata(str(destination), f"{stem}.sprite")
+        sprite.add_texture(0, f"{stem}.texture")
+        layer_mode, frame_duration = _layer_mode(single_g, frames)
+        sprite.add_layer(0, layer_mode, position=single_g["layer"], time_per_frame=frame_duration)
+        for direction in range(angles):
+            angle = int((270 + direction * 360 / angles) % 360)
+            sprite.add_angle(angle)
+            for index in range(frames):
+                sprite.add_frame(index, angle, 0, 0, direction * frames + index)
+        output.write_text(sprite.dump())
+        cache.commit()
+        return f"./original_entity_graphics/{stem}.sprite"
+
+    # Multi-layer delta composite: export shared PNG atlases and offset-shifted .texture descriptors.
+    layer_blobs = [(gfx_dir / (sub_g["file_name"] + ".sld")).read_bytes() for sub_g, _, _ in layers]
+    version += json.dumps(layers, sort_keys=True).encode("utf-8")
+    tex_files: list[str] = []
+    png_paths: dict[int, Path] = {}
+    output_paths: list[Path] = [output]
+    for sub_g, ox, oy in layers:
+        gid = sub_g["id"]
+        png_path = destination / f"graphic_{gid}.png"
+        if gid not in png_paths:
+            png_paths[gid] = png_path
+            output_paths.append(png_path)
+        tex_name = f"graphic_{gid}.texture" if (ox == 0 and oy == 0) else f"graphic_{gid}_ox{ox}_oy{oy}.texture"
+        tex_files.append(tex_name)
+        output_paths.append(destination / tex_name)
+
+    cache = ExportCache(b"".join(layer_blobs), output_paths, version)
+    if cache.valid():
+        return f"./original_entity_graphics/{stem}.sprite"
+
+    decoded: dict[int, tuple[int, int, dict]] = {}
+    sprite = SpriteMetadata(str(destination), f"{stem}.sprite")
+    layer_specs: list[tuple[int, int, int]] = []
+    for layer_idx, ((sub_g, ox, oy), blob, tex_name) in enumerate(zip(layers, layer_blobs, tex_files)):
+        gid = sub_g["id"]
+        if gid not in decoded:
+            texture, frames, angles, metadata = _decode_sld_atlas(blob, sub_g)
+            texture.image_data.get_pil_image().save(png_paths[gid])
+            decoded[gid] = (frames, angles, metadata)
+        else:
+            frames, angles, metadata = decoded[gid]
+        descriptor = TextureMetadata(str(destination), tex_name)
+        descriptor.set_imagefile(png_paths[gid].name)
+        descriptor.set_size(*metadata["size"])
+        descriptor.set_pxformat()
+        for frame in metadata["subtex_metadata"]:
+            descriptor.add_subtex(
+                frame["x"], frame["y"], frame["w"], frame["h"], frame["cx"] - ox, frame["cy"] - oy
+            )
+        (destination / tex_name).write_text(descriptor.dump())
+        sprite.add_texture(layer_idx, tex_name)
+        layer_mode, frame_duration = _layer_mode(sub_g, frames)
+        sprite.add_layer(
+            layer_idx,
+            layer_mode,
+            position=int(sub_g["layer"]) * 100 + layer_idx,
+            time_per_frame=frame_duration,
+        )
+        layer_specs.append((layer_idx, frames, angles))
+
+    master_angles = max(angles for _, _, angles in layer_specs)
+    for master_dir in range(master_angles):
+        angle = int((270 + master_dir * 360 / master_angles) % 360)
         sprite.add_angle(angle)
-        for index in range(frames):
-            sprite.add_frame(index, angle, 0, 0, direction * frames + index)
+        for layer_idx, l_frames, l_angles in layer_specs:
+            layer_dir = 0 if l_angles == 1 else (master_dir * l_angles // master_angles) % l_angles
+            for index in range(l_frames):
+                sprite.add_frame(index, angle, layer_idx, layer_idx, layer_dir * l_frames + index)
+
     output.write_text(sprite.dump())
     cache.commit()
-    return f'./original_entity_graphics/{stem}.sprite'
+    return f"./original_entity_graphics/{stem}.sprite"
+
+
+def _install_relic_glow(particles: Path, graphics: Path) -> None:
+    """Attach a looping golden glow layer from DE2 particles to idle_relic.sprite."""
+    from PIL import Image
+
+    config_path = particles / "relic_glow.json"
+    atlas_dir = particles / "textures" / "atlases"
+    atlas_path = atlas_dir / "relic_glow.dds"
+    meta_path = atlas_dir / "relic_glow.json"
+    sprite_path = graphics / "idle_relic.sprite"
+    if not (config_path.is_file() and atlas_path.is_file() and meta_path.is_file() and sprite_path.is_file()):
+        return
+    base = sprite_path.read_text(encoding="utf-8")
+    if 'texture 1 "relic_glow.texture"' in base:
+        return
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+    start = int(config.get("ImageFirst", 0))
+    count = int(config.get("ImageCount", 90))
+    frames = metadata["frames"][start:start + count]
+    if not frames:
+        return
+    scale = float(config.get("Scale", 0.5)) / 2.0
+    images = []
+    entries = []
+    with Image.open(atlas_path) as source:
+        atlas = source.convert("RGBA")
+        for item in frames:
+            region = item["frame"]
+            x, y, w, h = (region[key] for key in ("x", "y", "w", "h"))
+            if item.get("rotated"):
+                crop = atlas.crop((x, y, x + h, y + w)).transpose(Image.Transpose.ROTATE_90)
+            else:
+                crop = atlas.crop((x, y, x + w, y + h))
+            rw = max(1, round(crop.width * scale))
+            rh = max(1, round(crop.height * scale))
+            images.append((crop.resize((rw, rh), Image.Resampling.LANCZOS), item))
+    sheet = Image.new("RGBA", (sum(im.width for im, _ in images), max(im.height for im, _ in images)))
+    x_pos = 0
+    for im, item in images:
+        sheet.paste(im, (x_pos, 0))
+        src_size = item.get("sourceSize") or {"w": 400, "h": 400}
+        trim = item.get("spriteSourceSize") or {"x": 0, "y": 0}
+        pivot = item.get("pivot") or {"x": 0.5, "y": 0.5675}
+        cx = round((src_size["w"] * pivot["x"] - trim["x"]) * scale)
+        cy = round((src_size["h"] * pivot["y"] - trim["y"]) * scale)
+        entries.append(f"subtex {x_pos} 0 {im.width} {im.height} {cx} {cy}")
+        x_pos += im.width
+    alpha = sheet.getchannel("A")
+    sheet.putalpha(alpha.point([0] + [value | 1 for value in range(1, 256)]))
+    sheet.save(graphics / "relic_glow.png")
+    texture = [
+        "version 1",
+        'imagefile "relic_glow.png"',
+        f"size {sheet.width} {sheet.height}",
+        "pxformat rgba8 cbits=False",
+        *entries,
+    ]
+    (graphics / "relic_glow.texture").write_text("\n".join(texture) + "\n", encoding="utf-8")
+    duration = float(config.get("Duration", 3.0))
+    frame_time = duration / max(1, len(images))
+    angles = [line.split()[1] for line in base.splitlines() if line.startswith("angle ")] or ["0"]
+    sprite = base.replace("scalefactor", 'texture 1 "relic_glow.texture"\n\nscalefactor', 1)
+    sprite += f"\nlayer 1 mode=loop position=21 time_per_frame={frame_time:.6f}\n"
+    for angle in angles:
+        for index in range(len(images)):
+            sprite += f"frame {index} {angle} 1 1 {index}\n"
+    sprite_path.write_text(sprite, encoding="utf-8")
 
 
 def prepare_gameplay_graphics(original, de2_base, catalog, civilizations):
@@ -628,13 +844,9 @@ def prepare_gameplay_graphics(original, de2_base, catalog, civilizations):
         def export(identifier, destination, stem):
             if identifier < 0 or not (destination / f"{stem}.sprite").is_file():
                 return
-            graphic = graphics[identifier]
-            # Composite-only records have no SLD; the full converter owns their deltas.
-            if graphic["file_name"] in ("None", "X", "W", ""):
+            if not _has_sld(original, graphics, identifier):
                 return
-            if not (source / (graphic["file_name"] + ".sld")).is_file():
-                raise FileNotFoundError(source / (graphic["file_name"] + ".sld"))
-            _sprite(original, graphic, destination, stem=stem)
+            _sprite(original, graphics[identifier], destination, stem=stem, graphics=graphics)
 
         shared = de2_base / "data/game_entity/shared/graphics"
         for identifier, (_, folder) in _de2_building_lookups().items():
@@ -674,6 +886,17 @@ def prepare_gameplay_graphics(original, de2_base, catalog, civilizations):
             raise ValueError(f"Missing construction animation for civilization {civilization}")
         stem = f"construct_{group}_villager" if group else "construct_villager"
         export(workers[0], shared, stem)
+        if group is None:
+            relic_dir = de2_base / "data/game_entity/generic/relic/graphics"
+            if relic_dir.is_dir() and 285 < len(units) and units[285]:
+                export(units[285]["standing_graphic"][0], relic_dir, "idle_relic")
+                _install_relic_glow(original / "resources/_common/particles", relic_dir)
+            monk_dir = de2_base / "data/game_entity/generic/monk/graphics"
+            if monk_dir.is_dir() and 286 < len(units) and units[286]:
+                carry = units[286]
+                export(carry["standing_graphic"][0], monk_dir, "idle_carry_override_monk")
+                walk_id = (carry.get("dead_fish") or {}).get("walking_graphic", -1)
+                export(walk_id, monk_dir, "move_carry_override_monk")
 
 def _definitions(scene, original, destination, catalog, de2_base_dir=None, media_dir=None):
     units = json.loads(gzip.decompress((catalog / 'raw/civilizations/00-gaia.json.gz').read_bytes()))['units']
@@ -739,7 +962,7 @@ def _definitions(scene, original, destination, catalog, de2_base_dir=None, media
                               '    GameEntity.types = {}', '    GameEntity.abilities = {}',
                               '    GameEntity.modifiers = {}', '    GameEntity.variants = {}'))
             elif unit['class_'] == 15:
-                sprite = _sprite(original, graphics[graphic_id], media)
+                sprite = _sprite(original, graphics[graphic_id], media, graphics=graphics)
                 lines.extend(('', f'Unit{identifier}(forest.ForestTree):',
                               '    GameEntity.abilities = {' + ', '.join('forest.ForestTree.' + name for name in ('Death', 'Collision', 'Live', 'Named', 'Resistance', 'TerrainRequirement', 'Visibility', 'Selectable', 'Pathable', 'Harvestable')) + ', Idle}',
                               '    GameEntity.variants = {}', '',
@@ -751,25 +974,28 @@ def _definitions(scene, original, destination, catalog, de2_base_dir=None, media
             elif unit.get('selection_effect', 2) != 2 and unit['type'] == 80:
                 lines.extend(_building_definition(identifier, unit, original, graphics, media))
             else:
-                sprite = _sprite(original, graphics[graphic_id], media)
+                sprite = _sprite(original, graphics[graphic_id], media, graphics=graphics)
                 lines.extend(('', f'Unit{identifier}(cliff.Cliff):',
                               '    GameEntity.abilities = {Idle, cliff.Cliff.Visibility}',
                               '    GameEntity.variants = {}', '',
                               '    Idle(ability.Idle):', '        Ability.properties = {property.Animated: Animated}', '',
                               '        Animated(property.Animated):', '            Animated.animations = {Animation}', '',
                               '            Animation(graphics.Animation):', f'                Animation.sprite = "{sprite}"'))
-        object_type = 2 if unit['type'] == 80 else 3 if unit['class_'] == 4 else 4 if unit['type'] == 70 and unit['class_'] not in (9, 10, 11, 38) else 1
+        object_type = 2 if unit['type'] == 80 else 3 if unit['class_'] == 4 else 4 if unit['type'] == 70 and unit['class_'] not in (9, 10, 11, 38, 42) else 1
+        graphic = graphics[graphic_id] if 0 <= graphic_id < len(graphics) and graphics[graphic_id] else None
         result[str(identifier)] = {'fqon': fqon, 'class': unit['class_'], 'object_type': object_type,
                                    'unit_type': unit['type'], 'sight': unit['line_of_sight'],
-                                   'capturable': unit['type'] == 80 or object_type in (3, 4),
+                                   'capturable': (unit['type'] == 80 or object_type in (3, 4)) and unit['class_'] != 42,
                                    'radius_x': unit['collision_size_x'], 'radius_y': unit['collision_size_y']}
+        if graphic and graphic.get('frame_count', 1) == 1 and graphic.get('angle_count', 1) > 1 and (unit.get('speed') or 0) == 0:
+            result[str(identifier)]['facet_count'] = graphic['angle_count']
         if wildlife:
             result[str(identifier)]['wildlife'] = {'kind': wildlife, 'speed': unit['speed']}
     (destination / 'original_entities.nyan').write_text('\n'.join(lines) + '\n')
     return result
 
 
-def _hud_icons(original: Path, destination: Path, catalog: Path, definitions: dict[str, dict], hud_dir: Path | None = None) -> None:
+def _hud_icons(original: Path, destination: Path, catalog: Path, definitions: dict[str, dict], hud_dir: Path | None = None, tech_fqons: dict[int, str] | None = None) -> None:
     """Prepare original portraits and action subjects without a runtime DAT reader."""
     from scripts.tech_tree.catalog import IconExporter
 
@@ -802,7 +1028,8 @@ def _hud_icons(original: Path, destination: Path, catalog: Path, definitions: di
     for identifier, (name, folder) in tech_lookups.items():
         if not (0 <= identifier < len(technologies)) or not technologies[identifier]:
             continue
-        subjects[f"de2_base.data.tech.generic.{folder}.{folder}.{name}"] = (
+        fqon = tech_fqons[identifier] if tech_fqons else f"de2_base.data.tech.generic.{folder}.{folder}.{name}"
+        subjects[fqon] = (
             technologies[identifier]["icon_id"],
             "technology",
         )
@@ -819,7 +1046,7 @@ def _hud_icons(original: Path, destination: Path, catalog: Path, definitions: di
             target.unlink(missing_ok=True)
 
 
-def _civilization_actions(catalog, civilization):
+def _civilization_actions(catalog, civilization, tech_fqons: dict[int, str] | None = None):
     metadata = json.loads(gzip.decompress((catalog / 'raw/civilization_metadata.json.gz').read_bytes()))
     record = next((item for item in metadata if item['data_name'] == civilization), None)
     if record is None:
@@ -836,12 +1063,25 @@ def _civilization_actions(catalog, civilization):
         if not node['available']:
             continue
         technology = node['kind'] == 'technology'
+        if technology and tech_fqons and node['genie_id'] in tech_fqons:
+            allowed.add(tech_fqons[node['genie_id']])
+            continue
         definition = (techs if technology else units).get(node['genie_id'])
         if definition:
             name, folder = definition
             namespace = 'tech' if technology else 'game_entity'
             allowed.add(f'de2_base.data.{namespace}.generic.{folder}.{folder}.{name}')
     return sorted(allowed)
+
+
+def _placement_rotation(unit: dict, definition: dict) -> float:
+    """Convert static multi-variant facet indices into sprite direction radians."""
+    facet_count = definition.get('facet_count', 0)
+    if facet_count > 1:
+        facet = int(unit.get('initial_animation_frame', round(unit['rotation']))) % facet_count
+        angle_deg = int((270 + facet * 360 / facet_count) % 360)
+        return math.radians(angle_deg)
+    return float(unit['rotation'])
 
 
 def original_scene(template, mission, original, destination, catalog, de2_base_dir=None, shared_media_dir=None):
@@ -852,14 +1092,15 @@ def original_scene(template, mission, original, destination, catalog, de2_base_d
     base = de2_base_dir or (destination.parents[2] / 'de2_base')
     prepare_gameplay_graphics(original, base, catalog, {player['civilization'] for player in scene['players'] if player['active']})
     definitions = _definitions(scene, original, destination, catalog, de2_base_dir=de2_base_dir, media_dir=media_dir)
-    _hud_icons(original, destination, catalog, definitions, hud_dir=hud_dir)
+    tech_lookups = _de2_tech_lookups()
+    tech_fqons = _resolve_tech_fqons(base, tech_lookups)
+    _hud_icons(original, destination, catalog, definitions, hud_dir=hud_dir, tech_fqons=tech_fqons)
     # Reserve player 2 for Gaia, preserving other slots if a later scene uses them.
     remap = {0: 2, 1: 0, 2: 1, **{index: index for index in range(3, 9)}}
     active = {0, 1} | {unit['player'] for unit in scene['units']}
     active |= {index for index, player in enumerate(scene['players']) if player['active']}
     players = []
     source_players = []
-    tech_lookups = _de2_tech_lookups()
     entity_lookups = _de2_unit_lookups() | _de2_building_lookups()
     for index in sorted(active):
         player = scene['players'][index]
@@ -868,9 +1109,8 @@ def original_scene(template, mission, original, destination, catalog, de2_base_d
         players.append(PlayerDefinition(owner, player['tribe_name'] or ('Gaia' if index == 0 else f'Player {index}'), values))
         disabled = []
         for identifier in (player.get('disabled_techs') or []):
-            if identifier in tech_lookups:
-                name, folder = tech_lookups[identifier]
-                disabled.append(f'de2_base.data.tech.generic.{folder}.{folder}.{name}')
+            if identifier in tech_fqons:
+                disabled.append(tech_fqons[identifier])
         for identifier in (player.get('disabled_units') or []) + (player.get('disabled_buildings') or []):
             entry = entity_lookups.get(identifier)
             if entry:
@@ -878,12 +1118,24 @@ def original_scene(template, mission, original, destination, catalog, de2_base_d
                 disabled.append(f'de2_base.data.game_entity.generic.{folder}.{folder}.{name}')
         record = dict(player, runtime_id=owner, disabled_subjects=disabled)
         if index != 0:
-            record['allowed_subjects'] = _civilization_actions(catalog, player['civilization'])
+            record['allowed_subjects'] = _civilization_actions(catalog, player['civilization'], tech_fqons=tech_fqons)
         source_players.append(record)
-    placements = [EntityPlacement(f"object_{unit['reference_id']}", definitions[str(unit['unit_const'])]['fqon'],
-                                 remap[unit['player']], (unit['x'], unit['y']), unit['rotation'],
-                                 {'genie_id': unit['unit_const'], 'height': unit['z'], 'source_id': unit['reference_id']})
-                  for unit in scene['units']]
+    placements = [
+        EntityPlacement(
+            f"object_{unit['reference_id']}",
+            definitions[str(unit['unit_const'])]['fqon'],
+            remap[unit['player']],
+            (unit['x'], unit['y']),
+            _placement_rotation(unit, definitions[str(unit['unit_const'])]),
+            {
+                'genie_id': unit['unit_const'],
+                'height': unit['z'],
+                'source_id': unit['reference_id'],
+                **({'garrisoned_in_id': unit['garrisoned_in_id']} if unit.get('garrisoned_in_id', -1) >= 0 else {}),
+            },
+        )
+        for unit in scene['units']
+    ]
     triggers = []
     for trigger in scene['triggers']:
         conditions = tuple(TriggerCondition('AoE2Condition', args=dict(condition, parent=trigger['trigger_id']))
@@ -911,8 +1163,7 @@ def original_scene(template, mission, original, destination, catalog, de2_base_d
                 'gameplay_metadata_version': GAMEPLAY_METADATA_VERSION,
                 'ai_test_variant': scene.get('ai_test_variant', 'original'),
                 'definitions': definitions,
-                'technologies': {str(identifier): f'de2_base.data.tech.generic.{folder}.{folder}.{name}'
-                                 for identifier, (name, folder) in tech_lookups.items()},
+                'technologies': {str(identifier): fqon for identifier, fqon in tech_fqons.items()},
                 'player_map': {str(key): value for key, value in remap.items()},
                 'variables': scene.get('variables', []),
                 'triggers': [{key: value for key, value in trigger.items() if key not in ('conditions', 'effects', 'new_effect', 'new_condition')} for trigger in scene['triggers']],

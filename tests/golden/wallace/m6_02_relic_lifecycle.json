@@ -1,0 +1,13 @@
+{
+  "mission": 6,
+  "tick_seconds": 1.0,
+  "total_ticks": 65,
+  "snapshot_ticks": [1, 15, 18, 42, 62],
+  "track_relics": true,
+  "track_instances": ["object_3563", "object_3564", "object_3351"],
+  "commands": [
+    {"tick": 2, "type": "pickup_relic", "targets": ["object_3564"], "target": "object_3351"},
+    {"tick": 16, "type": "drop_relic", "targets": ["object_3564"]},
+    {"tick": 20, "type": "pickup_relic", "targets": ["object_3564"], "target": "relic:2"}
+  ]
+}

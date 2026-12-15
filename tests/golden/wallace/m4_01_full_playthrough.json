@@ -1,0 +1,24 @@
+{
+  "mission": 4,
+  "tick_seconds": 1.0,
+  "total_ticks": 540,
+  "snapshot_ticks": [1, 130, 320, 540],
+  "track_instances": ["object_8175", "object_8274"],
+  "commands": [
+    {"tick": 2, "type": "research", "actor": "object_8175", "tech": "Loom"},
+    {"tick": 2, "type": "gather", "targets": ["object_8136", "object_8137", "object_8138", "object_8143"], "resource": "Food"},
+    {"tick": 2, "type": "build", "actor": "object_8158", "building": "Mill", "x": 55, "y": 44},
+    {"tick": 2, "type": "build", "actor": "object_8179", "building": "LumberCamp", "x": 62, "y": 44},
+    {"tick": 60, "type": "gather", "targets": ["object_8148", "object_8158", "object_8179"], "resource": "Food"},
+    {"tick": 120, "type": "research", "actor": "object_8175", "tech": "FeudalAge"},
+    {"tick": 145, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 1},
+    {"tick": 180, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 1},
+    {"tick": 200, "type": "train", "actor": "object_8274", "unit": "Militia"},
+    {"tick": 201, "type": "train", "actor": "object_8274", "unit": "Militia"},
+    {"tick": 270, "type": "research", "actor": "object_8274", "tech": "Swordsman"},
+    {"tick": 325, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 1},
+    {"tick": 370, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 1},
+    {"tick": 420, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 1},
+    {"tick": 470, "type": "attack_nearest_enemy", "targets": ["owner:0:military"], "enemy_player": 1}
+  ]
+}
