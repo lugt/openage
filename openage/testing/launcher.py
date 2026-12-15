@@ -234,7 +234,7 @@ def standard_game_maps() -> None:
     from ..scenario import random_map
     from ..scenario.ir import MapDefinition
 
-    generate = random_map.generate_map
+    generate = random_map.generate_builtin_map
     for template in random_map.TEMPLATES:
         for players in random_map.PLAYER_COUNTS:
             scenario = generate(5291, 96, "丰富", players, template)
@@ -256,8 +256,11 @@ def standard_game_maps() -> None:
                 fish = obj.entity_definition_fqon.endswith(".Shorefish")
                 if fish:
                     assert_value(terrain, random_map.WATER)
-                else:
-                    assert_value(terrain in random_map.LAND_TERRAINS, True)
+                elif terrain not in random_map.LAND_TERRAINS:
+                    raise TestError(
+                        f"{template} ({players} players): "
+                        f"{obj.entity_definition_fqon} at {(x, y)} on {terrain}"
+                    )
             assert_value(random_map.SHALLOWS in scenario.map.terrain_ids, template == "河道渡口")
     same_seed = generate(13, 128, "标准", 4, "林间空地")
     assert_value(same_seed, generate(13, 128, "标准", 4, "林间空地"))

@@ -49,7 +49,18 @@ def validate_settings(seed: int, size: int, abundance: str, players: int, templa
 
 
 def generate_map(seed: int, size: int, abundance: str, players: int, template: str) -> ScenarioDefinition:
-    """Generate a seeded RMS-style map: lands, elevation, forests, player rings, and neutral deposits."""
+    """Generate a seeded standard-game map."""
+    return generate_builtin_map(seed, size, abundance, players, template)
+
+
+def generate_builtin_map(
+    seed: int,
+    size: int,
+    abundance: str,
+    players: int,
+    template: str,
+) -> ScenarioDefinition:
+    """Generate a seeded standard-game map using the built-in template."""
     validate_settings(seed, size, abundance, players, template)
     rng = Random(seed)
     density = ABUNDANCE[abundance]
